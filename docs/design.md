@@ -133,7 +133,7 @@ flowchart TB
 | `workgroups` | Work groups, members, unit links, workflows and who holds stages |
 | `policy` | Every access rule, tenant settings, and the SQL filter for "items this caller can see" |
 | `activity` | History, notifications, mentions, and writing the outbox |
-| `events` | Posting the outbox to `t10-automations`, at least once, with backoff |
+| `events` | Posting the outbox to `t10-automations` with `t10-modkit/events`: at least once, in order per item, with backoff, for at most a day |
 | `people` | Cached org reads from `auth-server` |
 | `sweep` | The 15-minute job: departures, team-linked work group members, and deleted items' files |
 | `server` | HTTP routes with their required action, and the MCP tools |
@@ -178,7 +178,7 @@ These live only in `policy`. List reads apply them in SQL before pagination and 
 - **One owner can't remove another.** Adding an owner always goes through a send.
 - **Only the reporting line skips acceptance.** A send is an assignment only when the recipient is beneath the sender, read fresh on each send, bypassing the cache. A workflow move assigns only to holders who agreed; see decision 2.
 - **Units never decide the reporting line.** Only the manager chain does.
-- **Module admins see only what needs them.** Tenant admins, and members whose business role grants `work:admin` (the "Task administrator" template), see the departure queue (titles and owners), tenant settings and agent intake. Collab reads `GET /v1/entitlements?module=collab` fresh on each admin request; a deployment whose catalog leaves collab out has tenant admins only. In Workbench the queue and settings are the Task admin page; agent intake stays on the teammate's page under Administration, which a tenant admin opens. Tenant admins control the org, so they can make themselves someone's manager; such changes are in auth's audit log.
+- **Module admins see only what needs them.** Tenant admins, and members whose business role grants `work:admin` (the "Task administrator" template), see the departure queue (titles and owners), tenant settings and agent intake. Collab reads `GET /v1/entitlements?module=collab` fresh on each admin request, through `t10-modkit/module`; a deployment whose catalog leaves collab out has tenant admins only. In Workbench the queue and settings are the Task admin page; agent intake stays on the teammate's page under Administration, which a tenant admin opens. Tenant admins control the org, so they can make themselves someone's manager; such changes are in auth's audit log.
 
 ### Manager visibility
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/xiant10/t10-modkit/people"
 
+	"github.com/xiant10/t10-modkit/verifier"
 	"t10-collab/internal/activity"
 	"t10-collab/internal/config"
 	"t10-collab/internal/db"
@@ -25,7 +26,6 @@ import (
 	"t10-collab/internal/types"
 	"t10-collab/internal/workgroups"
 	"t10-collab/internal/workitems"
-	"t10-collab/verifier"
 )
 
 // version is the commit the image was built from, set by the Dockerfile's VERSION.

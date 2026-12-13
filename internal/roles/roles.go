@@ -5,15 +5,14 @@ package roles
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"slices"
 	"time"
 
+	"github.com/xiant10/t10-modkit/module"
 	"github.com/xiant10/t10-modkit/people"
+	"github.com/xiant10/t10-modkit/svcauth"
 )
 
 // Module is collab's entry in the auth service's permission catalog.
@@ -29,70 +28,36 @@ type Org interface {
 	Member(ctx context.Context, tenantID, userID string) (people.Member, error)
 }
 
-// Client asks the auth service's entitlements route as collab's own service.
+// Client asks the auth service's entitlements route as collab's own service,
+// through t10-modkit/module, as every module does.
 type Client struct {
-	url    string
-	token  func(context.Context) (string, error)
-	org    Org
-	client *http.Client
-}
-
-type grant struct {
-	Permission string `json:"permission"`
+	ent *module.Entitlements
+	org Org
 }
 
 // New reads entitlements at url with collab's service token. org answers for
 // tenant admins when this deployment's catalog doesn't name collab.
 func New(url string, token func(context.Context) (string, error), org Org) *Client {
-	return &Client{url: url, token: token, org: org, client: &http.Client{Timeout: 10 * time.Second}}
+	return &Client{
+		ent: &module.Entitlements{URL: url, Module: Module, Prefix: "work", Tokens: svcauth.Func(token), HTTP: &http.Client{Timeout: 10 * time.Second}},
+		org: org,
+	}
 }
 
 // Administers answers whether a person may use collab's admin routes. A failed
 // read is never a yes: it answers people.ErrUnavailable.
 func (c *Client) Administers(ctx context.Context, tenantID, userID string) (bool, error) {
-	token, err := c.token(ctx)
-	if err != nil {
-		return false, fmt.Errorf("%w: %v", people.ErrUnavailable, err)
-	}
-	q := url.Values{"tenant": {tenantID}, "module": {Module}, "user": {userID}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+"/v1/entitlements?"+q.Encode(), nil)
-	if err != nil {
-		return false, fmt.Errorf("%w: %v", people.ErrUnavailable, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("%w: %v", people.ErrUnavailable, err)
-	}
-	defer resp.Body.Close()
-	var body struct {
-		Error  string `json:"error"`
-		Tenant string `json:"tenant_id"`
-		Module string `json:"module"`
-		Users  []struct {
-			ID          string  `json:"user_id"`
-			Active      bool    `json:"active"`
-			TenantAdmin bool    `json:"tenant_admin"`
-			Grants      []grant `json:"grants"`
-		} `json:"users"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return false, fmt.Errorf("%w: entitlements: %v", people.ErrUnavailable, err)
-	}
+	e, err := c.ent.Read(ctx, tenantID, userID)
 	switch {
-	case resp.StatusCode == http.StatusNotFound && body.Error == "unknown_module":
+	case errors.Is(err, module.ErrUnknownModule):
 		// This deployment gives collab no business roles, so only tenant admins.
 		return TenantAdmin(ctx, c.org, tenantID, userID)
-	case resp.StatusCode == http.StatusNotFound:
+	case errors.Is(err, module.ErrNoStanding):
 		return false, nil
-	case resp.StatusCode != http.StatusOK:
-		return false, fmt.Errorf("%w: entitlements status %d", people.ErrUnavailable, resp.StatusCode)
+	case err != nil:
+		return false, fmt.Errorf("%w: entitlements: %v", people.ErrUnavailable, err)
 	}
-	if body.Tenant != tenantID || body.Module != Module || len(body.Users) != 1 || body.Users[0].ID != userID {
-		return false, fmt.Errorf("%w: entitlements answered for someone else", people.ErrUnavailable)
-	}
-	u := body.Users[0]
-	return u.Active && (u.TenantAdmin || slices.Contains(u.Grants, grant{Admin})), nil
+	return e.Active && (e.TenantAdmin || e.Holds(Admin)), nil
 }
 
 // TenantAdmin answers whether a person is an active admin of the tenant.

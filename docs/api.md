@@ -168,7 +168,7 @@ These need a tenant admin, or a member holding `work:admin` from `auth-server`.
 
 | Method and path | Does |
 | --- | --- |
-| `GET /v1/module` | The manifest: `id: collab`, `api_version: 1`, `action_prefix: work`, `features`, and `trigger_events`, the event kinds automations can fire on |
+| `GET /v1/module` | The manifest, built by `t10-modkit/module`: `id: collab`, `api_version: 1`, `action_prefix: work`, `features` (each optional part it serves: `notifications`, `settings`, `agent_tools`, `ontology`, `run_results`, `groups`, beside `attention`, `item_types` and `auto_apply`), and `trigger_events`, the event kinds automations can fire on |
 | `GET /internal/v1/attention?tenant=&user=&since=` | Counts for `t10-notify`'s digest, such as offers to answer, items overdue and `agents_stalled`, with no titles or names. Only `t10-notify`'s service token may call it |
 | `POST /v1/runs` | How a run about one of collab's items ended, `{firing, ref, principal, tenant, state, reason, stopped_by, started_at, finished_at}`, from t10-automations' service token only. See [When an agent's run ends](workflows.md#when-an-agents-run-ends) |
 | `PUT /internal/v1/types/{type}` | A module declares an [item type](types.md). Only the owning module's service token, `t10-<module>`, may call it |

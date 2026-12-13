@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xiant10/t10-modkit/verifier"
 	"t10-collab/internal/policy"
-	"t10-collab/verifier"
 )
 
 // agents is a Verifier for agent tokens, named for what each one holds. Anything

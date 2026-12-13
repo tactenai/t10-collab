@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/xiant10/t10-modkit/module"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/xiant10/t10-modkit/page"
 	"github.com/xiant10/t10-modkit/people"
 
+	"github.com/xiant10/t10-modkit/verifier"
 	"t10-collab/internal/activity"
 	"t10-collab/internal/offers"
 	"t10-collab/internal/ontology"
@@ -33,7 +35,6 @@ import (
 	"t10-collab/internal/types"
 	"t10-collab/internal/workgroups"
 	"t10-collab/internal/workitems"
-	"t10-collab/verifier"
 )
 
 const (
@@ -57,20 +58,27 @@ const (
 	attentionWindow = 24 * time.Hour
 )
 
-// manifest tells a client this module is here and what it can rely on. Routes
-// and fields can only be added within an api_version.
-var manifest = map[string]any{
-	"id": "collab", "api_version": 1, "action_prefix": "work", "enabled": true, "features": []string{"attention", "item_types", "ontology", "auto_apply", "run_results", "groups"},
-	// trigger_events are the kinds this posts to t10-automations, each about one
-	// agent account, which an automation can fire on.
-	"trigger_events": []string{
-		"work.offered", "work.assigned", "work.accepted", "work.declined", "work.commented", "work_group.item_added",
-		// A question to the agent, and the answer to one it asked: docs/questions.md.
-		"work.asked", "work.answered",
-		// A person woke the agent holding an item: docs/workflows.md.
-		"work.resumed",
+// collabManifest tells a client this module is here and what it can rely on,
+// built by t10-modkit/module as every module's is. Routes and fields can only be
+// added within an api_version. features declares each optional part it serves.
+var collabManifest = &module.Manifest{
+	ID: "collab", Prefix: "work",
+	Features: []string{"notifications", "settings", "agent_tools", "attention", "item_types", "ontology", "auto_apply", "run_results", "groups"},
+	Extra: map[string]any{
+		// trigger_events are the kinds this posts to t10-automations, each about one
+		// agent account, which an automation can fire on.
+		"trigger_events": []string{
+			"work.offered", "work.assigned", "work.accepted", "work.declined", "work.commented", "work_group.item_added",
+			// A question to the agent, and the answer to one it asked: docs/questions.md.
+			"work.asked", "work.answered",
+			// A person woke the agent holding an item: docs/workflows.md.
+			"work.resumed",
+		},
 	},
 }
+
+// manifest is the manifest's body.
+var manifest = collabManifest.Document()
 
 // Verifier checks a bearer token.
 type Verifier interface {

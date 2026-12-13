@@ -29,12 +29,11 @@ How the code works and how to change it safely. [`design.md`](design.md) is the 
 | `internal/offers` | Sends, accepts, declines, withdrawals, the agent-loop redirect, and workflow moves (`workflow.go`) |
 | `internal/workgroups` | Work groups, members, unit links, workflows and stage holders |
 | `internal/activity` | `Record` (event, notifications and outbox rows in one call), item history, the notification feed, agent hop counts |
-| `internal/events` | The outbox poster to `t10-automations` |
+| `internal/events` | The outbox's body and the poster to `t10-automations`, on `t10-modkit/events` |
 | `internal/sweep` | The 15-minute job: team-linked work groups, moving work away from members who left, and deleting deleted items' files after 7 days |
-| `internal/roles` | Who administers collab: tenant admins and holders of `work:admin` |
+| `internal/roles` | Who administers collab: tenant admins and holders of `work:admin`, through `t10-modkit/module`'s entitlements |
 | `internal/server` | HTTP routes (`server.go`) with the action each needs, and the agent tools (`mcp.go`) |
 | `third_party/t10-modkit` | Org reads (`people`), IDs and paging, as a source snapshot until modkit is released |
-| `verifier` | Token verification, copied from `auth-server`. Keep the copies identical |
 
 ## How a request flows
 
@@ -54,14 +53,14 @@ The generated tools (`work_describe`, `work_search`, `work_get`, `work_propose`,
 
 1. one `collab.events` row: the item's history, with `actor_grant_id` when an agent acted;
 2. one `collab.notifications` row per member in `Notify`, never the actor;
-3. for a notified agent account, when the kind is in `AgentEvents`, one `collab.outbox` row. It carries the event kind `t10-automations` fires on (`work.offered`, `work.assigned`, `work.commented`…), the actor, the agent's grant (`cause_grant_id`) and grant chain (`cause_chain`), and the agent hops on the item since a person last acted.
+3. for a notified agent account, when the kind is in `AgentEvents`, one `collab.outbox` row. It carries the event kind `t10-automations` fires on (`work.offered`, `work.assigned`, `work.commented`…), the actor, the agent's grant (`cause_grant_id`) and grant chain (`cause_chain`), and the agent hops on the item since a person last acted. It also holds `ref` and `body`, what `t10-modkit/events` posts beside its envelope (`events.Body`).
 
 Two filters keep agents from being woken for nothing:
 
 - an agent that has handed the item on isn't woken by later changes unless a comment mentions it (`handedOn`);
 - a send that would make the third agent-to-agent hand-off with no person acting goes to the sending agent's manager instead (`offers.loop`), and the event detail records `redirected_from`.
 
-`events.Poster` posts unsent outbox rows every 2 seconds, in batches of 100, with this service's own token. It retries with backoff up to 5 minutes and keeps sent rows for 7 days. Posting is at least once, so `t10-automations` drops repeats by event ID. With no `AUTOMATIONS_URL`, rows are marked sent and pruned, so a stack without automations keeps no growing outbox.
+`t10-modkit/events`' poster (`events.New`) posts unsent outbox rows every 2 seconds, in batches of 100, with this service's own token, in order per item. It retries with backoff up to 5 minutes, drops a row not delivered within a day with an error line, and keeps sent rows for 7 days. A golden test holds each event kind's posted JSON. Posting is at least once, so `t10-automations` drops repeats by event ID. With no `AUTOMATIONS_URL`, rows are marked sent and pruned, so a stack without automations keeps no growing outbox.
 
 The notification feed (`GET /v1/notifications`) pages by a `<xid>.<seq>` cursor and stops short of any transaction still running, so a slow commit is never skipped.
 
@@ -75,7 +74,7 @@ The notification feed (`GET /v1/notifications`) pages by a `<xid>.<seq>` cursor 
 - **Migrations.** Add a new numbered file in `internal/db/migrations`, and never edit one that has shipped.
 - **The OpenAPI file follows the routes.** `openapi_test.go` fails when they differ.
 - **The outbox format is shared.** `t10-automations` rejects unknown fields, so deploy it before a `t10-collab` that posts a new event field.
-- **Two copies stay identical:** `verifier` with `auth-server`'s, and `permissions.yaml` with the workspace's `deploy/k8s/catalog/collab/collab.yaml`.
+- **One copy stays identical:** `permissions.yaml` with the workspace's `deploy/k8s/catalog/collab/collab.yaml`.
 
 ### Common changes
 

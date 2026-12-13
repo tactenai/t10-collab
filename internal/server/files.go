@@ -14,9 +14,9 @@ import (
 	onto "github.com/xiant10/t10-modkit/ontology"
 	"github.com/xiant10/t10-modkit/people"
 
+	"github.com/xiant10/t10-modkit/verifier"
 	"t10-collab/internal/policy"
 	"t10-collab/internal/workitems"
-	"t10-collab/verifier"
 )
 
 // Files on an item: docs/design.md, "Task files".

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiant10/t10-modkit/people"
 
+	"github.com/xiant10/t10-modkit/verifier"
 	"t10-collab/internal/activity"
 	"t10-collab/internal/db"
 	"t10-collab/internal/offers"
@@ -25,7 +26,6 @@ import (
 	"t10-collab/internal/types"
 	"t10-collab/internal/workgroups"
 	"t10-collab/internal/workitems"
-	"t10-collab/verifier"
 )
 
 const acme, globex = "ten_acme", "ten_globex"

@@ -21,6 +21,7 @@ import (
 	"github.com/xiant10/t10-modkit/page"
 	"github.com/xiant10/t10-modkit/people"
 
+	"t10-collab/internal/events"
 	"t10-collab/internal/policy"
 )
 
@@ -113,10 +114,14 @@ func Record(ctx context.Context, tx pgx.Tx, c policy.Caller, ch Change) error {
 			// two passing an item, so either count stops the firing.
 			hops = max(sends, comments)
 		}
+		body, err := json.Marshal(events.Body(userID, c.UserID, c.GrantID, causeChain(c), max(hops, 0)))
+		if err != nil {
+			return fmt.Errorf("write outbox: %w", err)
+		}
 		_, err = tx.Exec(ctx,
-			`INSERT INTO collab.outbox (tenant_id, id, event_id, kind, item_id, for_user_id, actor_user_id, cause_grant_id, cause_chain, hops)
-			 VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), $9, $10)`,
-			c.TenantID, ids.New("obx"), eventID, kind, ch.ItemID, userID, c.UserID, c.GrantID, causeChain(c), max(hops, 0))
+			`INSERT INTO collab.outbox (tenant_id, id, event_id, kind, item_id, for_user_id, actor_user_id, cause_grant_id, cause_chain, hops, ref, body)
+			 VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), $9, $10, $11, $12)`,
+			c.TenantID, ids.New("obx"), eventID, kind, ch.ItemID, userID, c.UserID, c.GrantID, causeChain(c), max(hops, 0), events.Ref(ch.ItemID), body)
 		if err != nil {
 			return fmt.Errorf("write outbox: %w", err)
 		}

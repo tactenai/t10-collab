@@ -12,9 +12,9 @@ import (
 
 	"github.com/xiant10/t10-modkit/people"
 
+	"github.com/xiant10/t10-modkit/verifier"
 	"t10-collab/internal/events"
 	"t10-collab/internal/policy"
-	"t10-collab/verifier"
 )
 
 // teammates is a Verifier that adds agent teammates' tokens,

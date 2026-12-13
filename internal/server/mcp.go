@@ -14,11 +14,11 @@ import (
 	onto "github.com/xiant10/t10-modkit/ontology"
 	"github.com/xiant10/t10-modkit/people"
 
+	"github.com/xiant10/t10-modkit/verifier"
 	"t10-collab/internal/offers"
 	"t10-collab/internal/policy"
 	"t10-collab/internal/telemetry"
 	"t10-collab/internal/workitems"
-	"t10-collab/verifier"
 )
 
 const (

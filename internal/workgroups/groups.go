@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/xiant10/t10-modkit/groups"
+	"github.com/tactenai/t10-modkit/groups"
 )
 
 // maxGroups bounds one answer: nobody is on more work groups than this.

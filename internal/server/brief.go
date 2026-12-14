@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/xiant10/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/people"
 
 	"t10-collab/internal/offers"
 	"t10-collab/internal/policy"

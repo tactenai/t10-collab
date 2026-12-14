@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiant10/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/people"
 )
 
 func TestNamesIncludeFormerMembersAndAgents(t *testing.T) {

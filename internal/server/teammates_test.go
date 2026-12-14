@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/xiant10/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/people"
 
-	"github.com/xiant10/t10-modkit/verifier"
+	"github.com/tactenai/t10-modkit/verifier"
 	"t10-collab/internal/events"
 	"t10-collab/internal/policy"
 )

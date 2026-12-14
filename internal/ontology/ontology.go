@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	onto "github.com/xiant10/t10-modkit/ontology"
-	"github.com/xiant10/t10-modkit/ontology/proposals"
-	"github.com/xiant10/t10-modkit/ontology/undo"
-	"github.com/xiant10/t10-modkit/people"
+	onto "github.com/tactenai/t10-modkit/ontology"
+	"github.com/tactenai/t10-modkit/ontology/proposals"
+	"github.com/tactenai/t10-modkit/ontology/undo"
+	"github.com/tactenai/t10-modkit/people"
 
 	"t10-collab/internal/offers"
 	"t10-collab/internal/policy"

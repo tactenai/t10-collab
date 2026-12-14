@@ -11,8 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/xiant10/t10-modkit/ids"
-	"github.com/xiant10/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/ids"
+	"github.com/tactenai/t10-modkit/people"
 
 	"t10-collab/internal/activity"
 	"t10-collab/internal/policy"

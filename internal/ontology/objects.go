@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	onto "github.com/xiant10/t10-modkit/ontology"
-	"github.com/xiant10/t10-modkit/ontology/search"
+	onto "github.com/tactenai/t10-modkit/ontology"
+	"github.com/tactenai/t10-modkit/ontology/search"
 
 	"t10-collab/internal/policy"
 	"t10-collab/internal/types"

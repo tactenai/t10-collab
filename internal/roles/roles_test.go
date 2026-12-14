@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/xiant10/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/people"
 )
 
 type org map[string]people.Member

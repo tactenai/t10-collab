@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/xiant10/t10-modkit/groups"
-	"github.com/xiant10/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/groups"
+	"github.com/tactenai/t10-modkit/people"
 
 	"t10-collab/internal/telemetry"
 )

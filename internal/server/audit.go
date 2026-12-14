@@ -10,7 +10,7 @@ import (
 
 	"t10-collab/internal/telemetry"
 
-	"github.com/xiant10/t10-modkit/groups"
+	"github.com/tactenai/t10-modkit/groups"
 )
 
 // auditItemRoute answers t10-ops one item's facts: its place on its work

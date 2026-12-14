@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiant10/t10-modkit/verifier"
+	"github.com/tactenai/t10-modkit/verifier"
 	"t10-collab/internal/policy"
 )
 

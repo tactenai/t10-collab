@@ -6,7 +6,7 @@ import (
 	"context"
 	"net/http"
 
-	shared "github.com/xiant10/t10-modkit/telemetry"
+	shared "github.com/tactenai/t10-modkit/telemetry"
 )
 
 const serviceName = "t10-collab"

@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/xiant10/t10-modkit/ids"
+	"github.com/tactenai/t10-modkit/ids"
 	"t10-collab/internal/activity"
 	"t10-collab/internal/policy"
 )

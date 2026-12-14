@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiant10/t10-modkit/groups"
+	"github.com/tactenai/t10-modkit/groups"
 	"gopkg.in/yaml.v3"
 )
 

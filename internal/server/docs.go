@@ -1,7 +1,7 @@
 package server
 
 import (
-	"github.com/xiant10/t10-modkit/docsmcp"
+	"github.com/tactenai/t10-modkit/docsmcp"
 
 	"t10-collab/docs"
 )

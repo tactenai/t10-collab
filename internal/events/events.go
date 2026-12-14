@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	kitevents "github.com/xiant10/t10-modkit/events"
-	"github.com/xiant10/t10-modkit/svcauth"
+	kitevents "github.com/tactenai/t10-modkit/events"
+	"github.com/tactenai/t10-modkit/svcauth"
 
 	"t10-collab/internal/telemetry"
 )

@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xiant10/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/people"
 
-	"github.com/xiant10/t10-modkit/verifier"
+	"github.com/tactenai/t10-modkit/verifier"
 	"t10-collab/internal/activity"
 	"t10-collab/internal/config"
 	"t10-collab/internal/db"

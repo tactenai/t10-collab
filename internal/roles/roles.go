@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/xiant10/t10-modkit/module"
-	"github.com/xiant10/t10-modkit/people"
-	"github.com/xiant10/t10-modkit/svcauth"
+	"github.com/tactenai/t10-modkit/module"
+	"github.com/tactenai/t10-modkit/people"
+	"github.com/tactenai/t10-modkit/svcauth"
 )
 
 // Module is collab's entry in the auth service's permission catalog.

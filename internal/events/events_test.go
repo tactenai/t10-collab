@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	kitevents "github.com/xiant10/t10-modkit/events"
+	kitevents "github.com/tactenai/t10-modkit/events"
 )
 
 // trigger is every kind collab posts (the manifest's trigger_events).

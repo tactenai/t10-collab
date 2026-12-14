@@ -35,9 +35,9 @@ require (
 require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/jackc/pgx/v5 v5.12.0
-	github.com/xiant10/t10-modkit v0.0.0
+	github.com/tactenai/t10-modkit v0.0.0
 	go.opentelemetry.io/otel/trace v1.47.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
-replace github.com/xiant10/t10-modkit => ./third_party/t10-modkit
+replace github.com/tactenai/t10-modkit => ./third_party/t10-modkit

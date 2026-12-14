@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	onto "github.com/xiant10/t10-modkit/ontology"
+	onto "github.com/tactenai/t10-modkit/ontology"
 
 	"t10-collab/internal/ontology"
 	"t10-collab/internal/policy"

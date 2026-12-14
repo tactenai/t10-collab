@@ -63,7 +63,7 @@ const (
 // added within an api_version. features declares each optional part it serves.
 var collabManifest = &module.Manifest{
 	ID: "collab", Prefix: "work",
-	Features: []string{"notifications", "settings", "agent_tools", "attention", "item_types", "ontology", "auto_apply", "run_results", "groups"},
+	Features: []string{"notifications", "settings", "agent_tools", "attention", "item_types", "ontology", "auto_apply", "run_results", "groups", "events"},
 	Extra: map[string]any{
 		// trigger_events are the kinds this posts to t10-automations, each about one
 		// agent account, which an automation can fire on.
@@ -114,9 +114,10 @@ type Deps struct {
 	Questions *questions.Service
 	// Docs, when set, serves this repo's docs at /docs/mcp. See Docs.
 	Docs http.Handler
-	// AuditOpsKey is the t10-ops add-on's key for /audit routes. Empty, they
-	// answer 404.
-	AuditOpsKey string
+	// AuditReaders are the services whose service tokens may read
+	// /v1/audit/work-items/{id} (AUDIT_READERS), such as t10-ops. Empty,
+	// nobody may, and the route answers 404.
+	AuditReaders []string
 	// Stalls, when nil, is built from Pool.
 	Stalls *stalls.Service
 	// GroupReaders are the services that may read who is in which work group
@@ -260,7 +261,7 @@ func (s *Server) Handler() http.Handler {
 	key = "GET " + groups.OfRoute
 	mux.Handle(key, telemetry.Wrap(key, http.HandlerFunc(s.handleGroupsOf)))
 	key = "GET " + auditItemRoute
-	mux.Handle(key, telemetry.Wrap(key, s.opsKey(s.handleAuditItem)))
+	mux.Handle(key, telemetry.Wrap(key, s.auditReader(s.handleAuditItem)))
 	key = "POST " + mcpRoute
 	mux.Handle(key, telemetry.Wrap(key, http.HandlerFunc(s.handleMCP)))
 	if s.Docs != nil {

@@ -9,14 +9,19 @@ import (
 	"testing"
 )
 
-const opsKey = "ops-secret-key"
+// opsToken is t10-ops' service token in the test verifier.
+const opsToken = "svc-ops"
 
-// audit reads path with token from a copy of the server whose AuditOpsKey is key.
-func (h *harness) audit(key, token, path string) (int, []byte) {
+// opsReaders is AUDIT_READERS naming t10-ops.
+var opsReaders = []string{"t10-ops"}
+
+// audit reads path with token from a copy of the server whose AuditReaders
+// are readers.
+func (h *harness) audit(readers []string, token, path string) (int, []byte) {
 	h.t.Helper()
 	s := h.server
 	s.Verifier = agents{}
-	s.AuditOpsKey = key
+	s.AuditReaders = readers
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 	req, _ := http.NewRequest("GET", ts.URL+path, nil)
@@ -32,23 +37,33 @@ func (h *harness) audit(key, token, path string) (int, []byte) {
 	return resp.StatusCode, body
 }
 
-func TestTheAuditRouteTakesOnlyTheOpsKey(t *testing.T) {
+// Only a service token from an account on AUDIT_READERS reaches the route;
+// everything else, and everything while the list is empty, gets 404.
+func TestTheAuditRouteTakesOnlyItsReaders(t *testing.T) {
 	h := newHarness(t)
 	item := h.item("ada")
-	path := "/audit/work-items/" + item
-	for _, c := range []struct{ key, token string }{
-		{"", ""}, {"", opsKey}, {"", acme + "/ada"},
-		{opsKey, ""}, {opsKey, "wrong"}, {opsKey, acme + "/ada"}, {opsKey, "agent-assistant"},
+	path := "/v1/audit/work-items/" + item
+	for _, c := range []struct {
+		readers []string
+		token   string
+	}{
+		{nil, ""}, {nil, opsToken}, {nil, acme + "/ada"},
+		{opsReaders, ""}, {opsReaders, "wrong"}, {opsReaders, acme + "/ada"}, {opsReaders, "agent-assistant"},
+		{opsReaders, "svc-memory"},
 	} {
-		if status, _ := h.audit(c.key, c.token, path); status != http.StatusNotFound {
-			t.Errorf("key %q, token %q: %d", c.key, c.token, status)
+		if status, _ := h.audit(c.readers, c.token, path); status != http.StatusNotFound {
+			t.Errorf("readers %v, token %q: %d", c.readers, c.token, status)
 		}
 	}
-	if status, _ := h.audit(opsKey, opsKey, "/audit/work-items/wi_unknown"); status != http.StatusNotFound {
+	if status, _ := h.audit(opsReaders, opsToken, "/v1/audit/work-items/wi_unknown"); status != http.StatusNotFound {
 		t.Errorf("an unknown item: %d", status)
 	}
-	if status, _ := h.audit(opsKey, opsKey, path); status != http.StatusOK {
-		t.Errorf("the ops key: %d", status)
+	if status, _ := h.audit(opsReaders, opsToken, path); status != http.StatusOK {
+		t.Errorf("t10-ops' token: %d", status)
+	}
+	// The old route is gone.
+	if status, _ := h.audit(opsReaders, opsToken, "/audit/work-items/"+item); status != http.StatusNotFound {
+		t.Errorf("the old route: %d", status)
 	}
 }
 
@@ -65,7 +80,7 @@ func TestAStalledItemsFacts(t *testing.T) {
 	mustAdvance(t, mcp, "acc_lead", item, "pass", words[2], map[string]any{"pull_request": words[3], "tests": "passed"})
 	q := mustAsk(t, mcp, "acc_close", item, "carol", words[4])
 
-	status, body := h.audit(opsKey, opsKey, "/audit/work-items/"+item)
+	status, body := h.audit(opsReaders, opsToken, "/v1/audit/work-items/"+item)
 	if status != http.StatusOK {
 		t.Fatalf("%d %s", status, body)
 	}
@@ -75,6 +90,10 @@ func TestAStalledItemsFacts(t *testing.T) {
 		}
 	}
 	var facts struct {
+		At        string   `json:"at"`
+		Service   string   `json:"service"`
+		Action    string   `json:"action"`
+		Outcome   string   `json:"outcome"`
 		Tenant    string   `json:"tenant"`
 		WorkGroup string   `json:"work_group"`
 		Stage     string   `json:"stage"`
@@ -93,6 +112,9 @@ func TestAStalledItemsFacts(t *testing.T) {
 	}
 	if err := json.Unmarshal(body, &facts); err != nil {
 		t.Fatal(err)
+	}
+	if facts.At == "" || facts.Service != "t10-collab" || facts.Action != "work_item.state" || facts.Outcome != "ok" {
+		t.Errorf("the shared fields = %s", body)
 	}
 	if facts.Tenant != acme || facts.WorkGroup != list || facts.Stage != "stg_review" || facts.StageName != "Review" ||
 		len(facts.Owners) != 1 || facts.Owners[0] != "acc_close" {

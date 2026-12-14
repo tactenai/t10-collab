@@ -51,6 +51,11 @@ func (a agents) Verify(ctx context.Context, raw string) (*verifier.Identity, err
 		return who, nil
 	case "agent-stopped":
 		return nil, verifier.ErrGrantUnavailable
+	case "svc-ops":
+		// t10-ops' own service token.
+		return &verifier.Identity{ServiceID: "svc_t10-ops"}, nil
+	case "svc-memory":
+		return &verifier.Identity{ServiceID: "svc_t10-memory"}, nil
 	}
 	return a.tokens.Verify(ctx, raw)
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,13 +132,20 @@ func TestARunThatEndsWithoutActingTellsTheLead(t *testing.T) {
 	}
 
 	// The ops view carries the mark, as IDs.
-	got, body := h.audit(opsKey, opsKey, "/audit/work-items/"+item)
+	got, body := h.audit(opsReaders, opsToken, "/v1/audit/work-items/"+item)
 	var facts struct {
-		Stalled []struct{ Agent, Firing, Attention, State, Reason string } `json:"stalled"`
+		Stalled []struct {
+			Agent, Firing, Attention, State string
+			Since                           string  `json:"since"`
+			Reason                          *string `json:"reason"`
+		} `json:"stalled"`
 	}
 	if err := json.Unmarshal(body, &facts); got != http.StatusOK || err != nil || len(facts.Stalled) != 1 || facts.Stalled[0].Agent != "acc_lead" ||
-		facts.Stalled[0].Attention != "carol" || facts.Stalled[0].State != "done" {
+		facts.Stalled[0].Attention != "carol" || facts.Stalled[0].State != "done" || facts.Stalled[0].Firing == "" || facts.Stalled[0].Since == "" {
 		t.Errorf("audit = %d %s", got, body)
+	}
+	if !strings.Contains(string(body), `"reason"`) || strings.Contains(string(body), `"title"`) {
+		t.Errorf("the mark's reason is missing, or a title is there: %s", body)
 	}
 
 	// A nudge clears it.

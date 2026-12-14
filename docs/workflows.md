@@ -131,7 +131,7 @@ An agent teammate's run can end with the agent still holding the item: done with
 - A result marks the agent when it still owns the item, or has an offer pending on it, and the run ended `stopped`, `failed` or `skipped`, or ended `done` with no event of the agent's on the item since `started_at`. The mark has the run's `state`, `reason` and `stopped_by`.
 - A mark names one person to step in. For `done`, `failed` and `skipped` that's the workflow's lead when the item is at a stage, else whoever last offered or assigned the item to the agent, if that was a person, and they're told with the event `work.agent_stalled`, whose detail has the state and reason. For `stopped` it's the person who stopped the run, who isn't told: they did it, but the item stays in their Needs you until someone acts.
 - A later result for the same item and agent replaces the mark. It tells its person again only when it moves from a stopped mark, which told nobody, to one that tells, so a flaky agent tells once until someone acts.
-- The item read carries `stalled` (each `{user_id, since, firing, state, reason, stopped_by}`), the list takes `view=stalled` (the items whose mark names the caller), and attention counts `agents_stalled`. `/audit/work-items/{id}` shows the marks.
+- The item read carries `stalled` (each `{user_id, since, firing, state, reason, stopped_by}`), the list takes `view=stalled` (the items whose mark names the caller), and attention counts `agents_stalled`. `/v1/audit/work-items/{id}` shows the marks.
 - Any later event on the item, by anyone, clears its marks, as does closing it.
 
 ### Resume

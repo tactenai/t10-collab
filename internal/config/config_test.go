@@ -20,3 +20,17 @@ func TestFileLimits(t *testing.T) {
 		}
 	}
 }
+
+// AUDIT_READERS is a comma-separated list, and the old key stops the start.
+func TestAuditReaders(t *testing.T) {
+	env := map[string]string{"DATABASE_URL": "postgres://x", "AUTH_ISSUER": "http://auth", "AUTH_CLIENT_SECRET": "s", "AUDIT_READERS": " t10-ops, t10-console "}
+	getenv := func(k string) string { return env[k] }
+	cfg, err := Load(getenv)
+	if err != nil || len(cfg.AuditReaders) != 2 || cfg.AuditReaders[0] != "t10-ops" || cfg.AuditReaders[1] != "t10-console" {
+		t.Fatalf("readers = %v, %v", cfg.AuditReaders, err)
+	}
+	env["AUDIT_OPS_KEY"] = "k"
+	if _, err := Load(getenv); err == nil || err.Error() != "AUDIT_OPS_KEY was removed: set AUDIT_READERS, naming t10-ops' service account, instead" {
+		t.Fatalf("the old key: %v", err)
+	}
+}

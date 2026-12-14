@@ -1,7 +1,6 @@
 package server
 
 import (
-	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -10,24 +9,32 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"t10-collab/internal/telemetry"
+
+	"github.com/xiant10/t10-modkit/groups"
 )
 
 // auditItemRoute answers t10-ops one item's facts: its place on its work
 // group's workflow, its hand-offs, questions, offers and latest events, as
 // IDs, stages, states and times. Never a title, description, comment, note,
 // output value, question, answer or charter.
-const auditItemRoute = "/audit/work-items/{id}"
+const auditItemRoute = "/v1/audit/work-items/{id}"
 
 // auditEvents is how many of an item's latest events the route answers.
 const auditEvents = 50
 
-// opsKey admits only the bearer AuditOpsKey. Anything else, and everything
-// while the key is unset, is 404, so a deployment without t10-ops shows no
-// route at all.
-func (s *Server) opsKey(next http.HandlerFunc) http.HandlerFunc {
+// auditReader admits only a service token from an account on AuditReaders
+// (AUDIT_READERS). Anything else, a person's or an agent's token, another
+// service's, a bad one or none, and everything while the list is empty, is
+// 404, so a deployment without t10-ops shows no route at all.
+func (s *Server) auditReader(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if s.AuditOpsKey == "" || !ok || subtle.ConstantTimeCompare([]byte(key), []byte(s.AuditOpsKey)) != 1 {
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if len(s.AuditReaders) == 0 || !ok || raw == "" || s.Verifier == nil {
+			http.NotFound(w, r)
+			return
+		}
+		who, err := s.Verifier.Verify(r.Context(), raw)
+		if err != nil || !groups.Reader(who.ServiceID, s.AuditReaders) {
 			http.NotFound(w, r)
 			return
 		}
@@ -39,6 +46,7 @@ func (s *Server) opsKey(next http.HandlerFunc) http.HandlerFunc {
 // workflow, which admins configure; outputs answer their names, not values.
 const itemFacts = `
 SELECT json_build_object(
+  'at', i.updated_at, 'service', 't10-collab', 'action', 'work_item.state', 'outcome', 'ok',
   'id', i.id, 'tenant', i.tenant_id, 'type', i.type, 'status', i.status, 'state', i.state, 'version', i.version,
   'work_group', i.work_group_id, 'stage', i.stage,
   'stage_name', (SELECT s->>'name' FROM collab.work_group_workflows w, jsonb_array_elements(w.stages) s

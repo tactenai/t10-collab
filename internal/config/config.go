@@ -26,9 +26,10 @@ type Config struct {
 	// AutomationsURL is t10-automations, which events about agent accounts go
 	// to. Empty means none runs, and the outbox is dropped as it's written.
 	AutomationsURL string
-	// AuditOpsKey is the t10-ops add-on's key for /audit/work-items/{id}.
-	// Empty, the route answers 404.
-	AuditOpsKey string
+	// AuditReaders are the services whose service tokens may read
+	// /v1/audit/work-items/{id}: AUDIT_READERS, comma separated, such as
+	// t10-ops. Empty, the route answers 404 to everyone.
+	AuditReaders []string
 	// GroupReaders are the services that may read who is in which work group, for
 	// the module contract's groups feature: GROUP_READERS, comma separated, such
 	// as t10-memory. Empty, nobody may.
@@ -40,8 +41,20 @@ type Config struct {
 	FileBytes, AccountFileBytes, TenantFileBytes int64
 }
 
+// removedSettings are settings collab no longer reads, each with what
+// replaced it. Starting with one set stops, so a deployment on old
+// configuration never runs half-configured.
+var removedSettings = map[string]string{
+	"AUDIT_OPS_KEY": "AUDIT_READERS, naming t10-ops' service account,",
+}
+
 // Load reads and validates the configuration through getenv.
 func Load(getenv func(string) string) (Config, error) {
+	for old, replacement := range removedSettings {
+		if getenv(old) != "" {
+			return Config{}, fmt.Errorf("%s was removed: set %s instead", old, replacement)
+		}
+	}
 	cfg := Config{
 		ListenAddr:     getenv("COLLAB_LISTEN_ADDR"),
 		DatabaseURL:    getenv("DATABASE_URL"),
@@ -51,7 +64,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ClientSecret:   getenv("AUTH_CLIENT_SECRET"),
 		OTLPEndpoint:   getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		AutomationsURL: strings.TrimRight(getenv("AUTOMATIONS_URL"), "/"),
-		AuditOpsKey:    getenv("AUDIT_OPS_KEY"),
+		AuditReaders:   groups.ParseReaders(getenv("AUDIT_READERS")),
 		GroupReaders:   groups.ParseReaders(getenv("GROUP_READERS")),
 	}
 	for key, into := range map[string]*int64{

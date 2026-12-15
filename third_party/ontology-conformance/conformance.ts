@@ -1138,7 +1138,7 @@ export async function runSuite(base: string, config: Config, log: (line: string)
 				must(after.body?.revision === b.revision, `a check moved ${b.object} from revision ${b.revision} to ${after.body?.revision}`);
 			}
 		},
-		noAutoApply,
+		noAutoApply ?? (config.auto_apply ? undefined : "the config names no auto_apply action"),
 	);
 
 	await check(

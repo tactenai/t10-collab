@@ -1203,6 +1203,16 @@ export async function runSuite(base: string, config: Config, log: (line: string)
 			const entry = mine[0];
 			must(entry && entry.action === c.action && typeof entry.agent === "string" && entry.agent !== "", `GET /v1/done's newest entry is ${JSON.stringify(entry)}, not ${c.action} with its agent`);
 			if (got.data.undo) must(entry.undo_id === got.data.undo.id && Date.parse(entry.undo_expires_at) > Date.now(), "the entry doesn't carry its undo ID and window");
+			must(entry.undone_at === undefined, `an entry nobody undid has undone_at: ${JSON.stringify(entry)}`);
+			if (got.data.undo) {
+				// Undone, it stays in the list with when, and without its undo ID. A few seconds allow for clock skew.
+				const sent = Date.now() - 5000;
+				const undone = await call("POST", `/v1/undo/${encodeURIComponent(got.data.undo.id)}`, person);
+				must(undone.status === 200, `POST /v1/undo answered ${undone.status}`);
+				const after = (await doneList(person)).find((d) => d.id === entry.id);
+				must(after !== undefined && after.undo_id === undefined && typeof after.undone_at === "string" && Date.parse(after.undone_at) >= sent,
+					`after the undo the entry is ${JSON.stringify(after)}, not kept with undone_at and no undo_id`);
+			}
 			must(!(await doneList(outsider)).some((d) => d.id === entry.id), "GET /v1/done lists another person's entry");
 			must((await call("GET", "/v1/done", agent)).status === 401, "a delegated token read GET /v1/done");
 		},

@@ -412,7 +412,7 @@ paths:
         default: {$ref: "#/components/responses/Error"}
   /v1/done:
     get:
-      summary: What agents did for the caller in the last 7 days, undoable or not, newest first, with the undo ID while it can still be undone
+      summary: What agents did for the caller in the last 7 days, undoable or not, newest first, with the undo ID while it can still be undone and undone_at once it was undone
       operationId: listDone
       responses:
         "200": {$ref: "#/components/responses/Ontology"}

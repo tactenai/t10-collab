@@ -1,5 +1,7 @@
 # t10 Collab
 
+> **Part of [t10](https://github.com/tactenai/t10)**, the self-hosted platform for AI agents that act for a whole team, each with the permissions of the person who asked. Start there to run everything in about five minutes, and star it if it helps.
+
 Multi-tenant task and work item collaboration service for the t10 platform.
 
 ## Project Description

@@ -75,6 +75,23 @@ type Stage struct {
 	// goes on to the next stage in order, or to done after the last; with two or
 	// more the holder picks one by its When. See docs/workflows.md.
 	Next []Way `json:"next,omitempty"`
+
+	// The stage's gates, all off unless an owner turns them on: see gates.go and
+	// docs/workflows.md, "Gates".
+
+	// PeopleOnly keeps agent accounts from holding, passing or sending back
+	// the stage.
+	PeopleOnly bool `json:"people_only,omitempty"`
+	// NotHeldBy names earlier stages: whoever passed one of them for the item
+	// doesn't hold this one.
+	NotHeldBy []string `json:"not_held_by,omitempty"`
+	// Approvals is how many different people must pass the stage, 2 to 5, or 0
+	// for the one holder.
+	Approvals int `json:"approvals,omitempty"`
+	// PassIf are the values the stage's own outputs must have for a pass.
+	PassIf []Condition `json:"pass_if,omitempty"`
+	// SkipBy is who may pass an item over the stage: anyone, or people.
+	SkipBy string `json:"skip_by"`
 }
 
 // Way is a stage a stage goes on to, and when: such as "it's a bug". When may
@@ -82,6 +99,9 @@ type Stage struct {
 type Way struct {
 	Stage string `json:"stage"`
 	When  string `json:"when,omitempty"`
+	// If makes the way checked: collab takes it when the condition holds, so
+	// the holder doesn't choose. See gates.go.
+	If *Condition `json:"if,omitempty"`
 }
 
 // Ways returns the stages the stage at i goes on to, by ID, in order: its own
@@ -104,6 +124,9 @@ func (s *Stage) fill() {
 	}
 	if len(s.Holders) > 0 {
 		s.Holder = s.Holders[0]
+	}
+	if s.SkipBy == "" {
+		s.SkipBy = SkipByAnyone
 	}
 }
 
@@ -196,7 +219,10 @@ func (in *WorkflowInput) clean(caller string) error {
 		}
 		seen[st.ID] = true
 	}
-	return checkWays(in.Stages)
+	if err := checkWays(in.Stages); err != nil {
+		return err
+	}
+	return checkGates(in.Stages, people.IsAgentID)
 }
 
 // checkWays checks the ways between stages, once each stage has its ID: each
@@ -227,7 +253,7 @@ func checkWays(stages []Stage) error {
 			way.When = strings.TrimSpace(way.When)
 			k, ok := at[way.Stage]
 			if !ok || k <= i || slices.Contains(to, way.Stage) || utf8.RuneCountInString(way.When) > maxWhen ||
-				(len(st.Next) > 1 && way.When == "") {
+				(len(st.Next) > 1 && way.When == "" && !st.Checked()) {
 				return ErrBadWays
 			}
 			to = append(to, way.Stage)

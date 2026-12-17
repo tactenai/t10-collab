@@ -909,7 +909,7 @@ paths:
       - {$ref: "#/components/parameters/id"}
     post:
       summary: Finish the caller's stage of an item on its work group's workflow
-      description: pass moves it to the next stage's holder, or marks it done after the last stage; changes sends it back to the stage's on_changes stage, or to the workflow's lead past its rounds. At a stage that goes on to several ways, a pass names one with to, or answers choose_way. A pass with to may instead go to a later stage over stages that may be skipped. See docs/workflows.md.
+      description: pass moves it to the next stage's holder, or marks it done after the last stage; changes sends it back to the stage's on_changes stage, or to the workflow's lead past its rounds. At a stage that goes on to several ways, a pass names one with to, or answers choose_way. A pass with to may instead go to a later stage over stages that may be skipped. The stage's gates answer gate_failed, way_mismatch, already_approved, people_only or separation_of_duties. See docs/workflows.md.
       operationId: advanceWorkItem
       requestBody:
         required: true
@@ -926,7 +926,7 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/Item"}
         default:
-          description: An error. output_invalid also carries fields, each of the stage's keys that didn't do, as missing, invalid or unknown
+          description: An error. output_invalid also carries fields, each of the stage's keys that didn't do, as missing, invalid or unknown; gate_failed carries fields, each output that didn't meet pass_if with the values it must have
           content:
             application/json:
               schema:
@@ -935,7 +935,12 @@ paths:
                 properties:
                   error: {$ref: "#/components/schemas/ErrorCode"}
                   message: {type: string}
-                  fields: {type: object, additionalProperties: {type: string, enum: [missing, invalid, unknown]}}
+                  fields:
+                    type: object
+                    additionalProperties:
+                      oneOf:
+                        - {type: string, enum: [missing, invalid, unknown]}
+                        - {type: array, items: {}}
   /v1/work-items/{id}/handoffs:
     parameters:
       - {$ref: "#/components/parameters/id"}
@@ -1752,8 +1757,14 @@ components:
             required: [stage]
             properties:
               stage: {type: string, description: A later stage's id}
-              when: {type: string, maxLength: 300, description: "When to take this way, such as it's a bug; may be empty on a stage's only way"}
+              when: {type: string, maxLength: 300, description: "When to take this way, such as it's a bug; may be empty on a stage's only way, and on a checked one"}
+              if: {$ref: "#/components/schemas/Condition"}
         guide: {type: string, maxLength: 2000}
+        people_only: {type: boolean, description: Only people hold, pass or send back this stage}
+        not_held_by: {type: array, items: {type: string}, description: "Earlier stages: whoever passed one of them for the item doesn't hold this one"}
+        approvals: {type: integer, minimum: 2, maximum: 5, description: "How many different people must pass this stage; only on a people_only stage with at least that many holders"}
+        pass_if: {type: array, items: {$ref: "#/components/schemas/Condition"}, description: The values the stage's own choice or yes/no outputs must have for a pass}
+        skip_by: {type: string, enum: [anyone, people], description: "Who may pass an item over this stage; anyone when left out"}
         outputs:
           type: object
           description: "What a pass of this stage owes: at most 12 fields in the form item types use, plus link, and which are required. Left out, it owes nothing"
@@ -1770,6 +1781,13 @@ components:
                   enum: {type: array, items: {}}
             order: {type: array, items: {type: string}}
             required: {type: array, items: {type: string}}
+    Condition:
+      type: object
+      description: "A closed check: field's value is one of in. field is output.<key>, one of the stage's own choice or yes/no outputs, or item.priority (ways only)"
+      required: [field, in]
+      properties:
+        field: {type: string}
+        in: {type: array, minItems: 1, maxItems: 12, items: {}}
     Charter:
       type: object
       properties:
@@ -1785,13 +1803,14 @@ components:
         workflow_version: {type: integer}
         from_stage: {type: string}
         to_stage: {type: string, description: Empty when it left the workflow, as done or to the lead}
-        result: {type: string, enum: [pass, changes, moved, started, lead]}
+        result: {type: string, enum: [pass, changes, moved, started, lead, approved]}
         round: {type: integer}
         by: {type: string}
         to: {type: string}
         note: {type: string}
         output: {type: object}
         at: {type: string, format: date-time}
+        approvers: {type: array, items: {type: string}, description: Who approved, on the pass that completed a stage's approvals}
     Question:
       type: object
       properties:
@@ -2010,6 +2029,11 @@ components:
         - no_way_back
         - cant_skip
         - choose_way
+        - way_mismatch
+        - gate_failed
+        - already_approved
+        - people_only
+        - separation_of_duties
         - offer_exists
         - offer_not_pending
         - org_unavailable

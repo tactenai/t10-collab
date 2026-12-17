@@ -27,10 +27,13 @@ type Handoff struct {
 	Note            string         `json:"note"`
 	Output          map[string]any `json:"output"`
 	At              time.Time      `json:"at"`
+	// Approvers are who approved, on the pass that completed a stage's
+	// approvals.
+	Approvers []string `json:"approvers,omitempty"`
 }
 
 const handoffColumns = `h.id, h.item_id, h.work_group_id, h.workflow_version, COALESCE(h.from_stage, '') AS from_stage,
-	COALESCE(h.to_stage, '') AS to_stage, h.result, h.round, h.by_user_id, COALESCE(h.to_user_id, '') AS to_user_id, h.note, h.output, h.created_at`
+	COALESCE(h.to_stage, '') AS to_stage, h.result, h.round, h.by_user_id, COALESCE(h.to_user_id, '') AS to_user_id, h.note, h.output, h.created_at, h.approvers`
 
 func scanHandoffs(rows pgx.Rows, err error) ([]Handoff, error) {
 	if err != nil {

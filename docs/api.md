@@ -106,10 +106,10 @@ A work group may carry a workflow: stages, each with holders, that items move th
 
 | Method and path | Does |
 | --- | --- |
-| `PUT /v1/work-groups/{id}/workflow` | Set it, as a work group owner: `{stages, rounds?, lead?, auto_start?}`. A stage is `{id?, name, holders, skip_when?, on_changes?, guide?, outputs?, next?}`, where `next` is at most 4 ways, `{stage, when?}`, each to a later stage, with a `when` on each when there are two or more, and `outputs` is `{properties, order?, required?}` in the form item types' fields take, plus the kind `link`, at most 12. Bad outputs, and ways that don't always end (to a stage that isn't later, a split without a `when`, a way after the last stage, a stage nothing reaches), answer `400 invalid_workflow` |
+| `PUT /v1/work-groups/{id}/workflow` | Set it, as a work group owner: `{stages, rounds?, lead?, auto_start?}`. A stage is `{id?, name, holders, skip_when?, on_changes?, guide?, outputs?, next?, people_only?, not_held_by?, approvals?, pass_if?, skip_by?}`, where `next` is at most 4 ways, `{stage, when?, if?}`, each to a later stage, with a `when` on each when there are two or more and none is checked; the gates are in [workflows.md](workflows.md#gates); and `outputs` is `{properties, order?, required?}` in the form item types' fields take, plus the kind `link`, at most 12. Bad outputs, ways that don't always end (to a stage that isn't later, a split without a `when`, a way after the last stage, a stage nothing reaches), and gates that don't fit (an agent on a people-only stage, a separation from a stage that isn't earlier, approvals beyond the holders, a condition on a field the stage hasn't), answer `400 invalid_workflow` |
 | `DELETE /v1/work-groups/{id}/workflow` | Remove it. Items stay with their holders |
 | `POST /v1/work-items/{id}/stage` | Start an item on the workflow, or, as a work group owner, put it at `stage`. Its rounds start over |
-| `POST /v1/work-items/{id}/advance` | Finish the caller's stage: `{result: "pass" or "changes", note?, to?, output?}`. `changes` needs a `note`. At a stage that goes on to several ways, a `pass` names one with `to`, or answers `409 choose_way`; otherwise `to` passes over stages that may be skipped, with a `note`. A `pass` gives the stage's outputs by key, and one that doesn't do answers `400 output_invalid` with `fields`, each key as `missing`, `invalid` or `unknown`. A link output joins the item's links |
+| `POST /v1/work-items/{id}/advance` | Finish the caller's stage: `{result: "pass" or "changes", note?, to?, output?}`. `changes` needs a `note`. At a stage that goes on to several ways, a `pass` names one with `to`, or answers `409 choose_way`; otherwise `to` passes over stages that may be skipped, with a `note`. A `pass` gives the stage's outputs by key, and one that doesn't do answers `400 output_invalid` with `fields`, each key as `missing`, `invalid` or `unknown`. A link output joins the item's links. The stage's gates answer `409 gate_failed` (with `fields`), `409 way_mismatch`, `409 already_approved`, `403 people_only` or `403 separation_of_duties`; at a stage whose ways are checked, a `pass` needs no `to` |
 | `GET /v1/work-items/{id}/handoffs` | The item's hand-offs, oldest first: each move with its stages, result, round, who, note and output |
 | `GET /v1/work-items/{id}/brief` | What a holder reads to start, in one bounded read. See [workflows.md](workflows.md#the-brief) |
 | `PUT`, `DELETE /v1/work-groups/{id}/charter` | Set the work group's charter, `{text}` of at most 8 KiB, or clear it, as a work group owner |
@@ -298,7 +298,7 @@ collab's log lines carry the request's `trace_id` and its `tenant_id`, and an ag
 | `not_accepting` | 403 | That agent account doesn't take work from the caller |
 | `not_found` | 404 | Missing, or not visible to the caller |
 | `invalid_request` | 400 | A malformed body, a bad field, or a bad cursor |
-| `invalid_workflow` | 400 | A stage's outputs aren't valid |
+| `invalid_workflow` | 400 | A stage's outputs, ways or gates aren't valid |
 | `output_invalid` | 400 | A pass's output is missing a required field, has a value that doesn't fit, or a key the stage doesn't have; `fields` names each |
 | `invalid_recipient`, `invalid_unit`, `not_on_work_group`, `holder_not_accepting` | 422 | The named person, unit or holder can't be used here |
 | `version_conflict` | 409 | Someone changed the item since it was read |
@@ -308,6 +308,10 @@ collab's log lines carry the request's `trace_id` and its `tenant_id`, and an ag
 | `managed_by_unit` | 409 | The member comes from the work group's unit link |
 | `offer_exists`, `offer_not_pending`, `client_ref_reused` | 409 | An offer is already pending, it's already answered, or the `client_ref` was used for something else |
 | `not_on_workflow`, `no_way_back`, `cant_skip`, `choose_way` | 409 | Workflow moves that don't apply |
+| `gate_failed` | 409 | A pass doesn't meet its stage's `pass_if`; `fields` names each output with the values it must have |
+| `way_mismatch` | 409 | A pass's `to` isn't the way the stage's conditions pick |
+| `already_approved` | 409 | The caller already approved the item at a stage that needs approvals from different people |
+| `people_only`, `separation_of_duties` | 403 | An agent at, or skipping, a stage only people may; or someone who did a stage this one is kept apart from |
 | `question_open`, `not_open` | 409 | The asker already waits on an answer on this item; the question was answered, withdrawn or closed first |
 | `too_many_links` | 409 | The item has 20 links |
 | `too_many_files` | 409 | The item has 10 files |

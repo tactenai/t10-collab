@@ -55,7 +55,7 @@ func TestWaysThatDontEndAreRefused(t *testing.T) {
 		"two ways to one stage":   func(in *WorkflowInput) { in.Stages[0].Next[1].Stage = "stg_fix" },
 		"a when too long":         func(in *WorkflowInput) { in.Stages[0].Next[0].When = strings.Repeat("a", maxWhen+1) },
 		"five ways": func(in *WorkflowInput) {
-			in.Stages[0].Next = []Way{{"stg_fix", "a"}, {"stg_design", "b"}, {"stg_build", "c"}, {"stg_review", "d"}, {"stg_ship", "e"}}
+			in.Stages[0].Next = []Way{{Stage: "stg_fix", When: "a"}, {Stage: "stg_design", When: "b"}, {Stage: "stg_build", When: "c"}, {Stage: "stg_review", When: "d"}, {Stage: "stg_ship", When: "e"}}
 		},
 		// Nothing passes to Design: Triage goes only to Fix.
 		"a stage nothing reaches": func(in *WorkflowInput) { in.Stages[0].Next = []Way{{Stage: "stg_fix"}} },

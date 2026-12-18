@@ -114,7 +114,7 @@ func Record(ctx context.Context, tx pgx.Tx, c policy.Caller, ch Change) error {
 			// two passing an item, so either count stops the firing.
 			hops = max(sends, comments)
 		}
-		body, err := json.Marshal(events.Body(userID, c.UserID, c.GrantID, causeChain(c), max(hops, 0)))
+		body, err := json.Marshal(events.Body(userID, c.UserID, c.GrantID, causeChain(c), max(hops, 0), ch.Kind == "workflow.moved"))
 		if err != nil {
 			return fmt.Errorf("write outbox: %w", err)
 		}

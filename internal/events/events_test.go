@@ -22,18 +22,20 @@ func TestPostedJSONUnchanged(t *testing.T) {
 		item, causeGrant string
 		chain            []string
 		hops             int
+		route            bool
 	}{
-		{"a person's change about an item", "wi_1", "", []string{}, 0},
-		{"an agent's change with its chain", "wi_2", "grt_b", []string{"grt_a", "grt_b"}, 2},
-		{"about no item", "", "", nil, 0},
+		{"a person's change about an item", "wi_1", "", []string{}, 0, false},
+		{"an agent's change with its chain", "wi_2", "grt_b", []string{"grt_a", "grt_b"}, 2, false},
+		{"about no item", "", "", nil, 0, false},
+		{"an agent's move along the workflow", "wi_3", "grt_b", []string{"grt_a", "grt_b"}, 0, true},
 	}
 	for _, kind := range trigger {
 		for _, c := range cases {
 			// Before: collab's own Event, as its poster marshaled it.
 			before, _ := json.Marshal(Event{ID: "obx_1", Source: Source, Tenant: "ten_a", Kind: kind, Ref: Ref(c.item),
-				For: "acc_lead", Actor: "usr_ada", CauseGrant: c.causeGrant, CauseChain: c.chain, Hops: c.hops, At: at})
+				For: "acc_lead", Actor: "usr_ada", CauseGrant: c.causeGrant, CauseChain: c.chain, Hops: c.hops, Route: c.route, At: at})
 			// After: the body as activity writes it, through a JSON column, and the kit's envelope.
-			body, _ := json.Marshal(Body("acc_lead", "usr_ada", c.causeGrant, c.chain, c.hops))
+			body, _ := json.Marshal(Body("acc_lead", "usr_ada", c.causeGrant, c.chain, c.hops, c.route))
 			after, err := kitevents.Encode(Source, "ten_a", "obx_1", kind, Ref(c.item), at, body)
 			if err != nil {
 				t.Fatal(err)

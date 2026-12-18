@@ -293,3 +293,52 @@ func TestOnlyPeopleSkipAStageWithSkipByPeople(t *testing.T) {
 		t.Errorf("move detail = %v", d)
 	}
 }
+
+// TestWorkflowMovesAreMarkedRoute: an agent's move along the workflow tells
+// t10-automations it's a route move, so a route of agents isn't cut short by
+// the hop limit; a plain send between agents isn't one.
+func TestWorkflowMovesAreMarkedRoute(t *testing.T) {
+	h := newHarness(t)
+	list, mcp := h.gatedTeam()
+	h.want("carol", "PUT", "/v1/work-groups/"+list+"/workflow", map[string]any{"stages": []map[string]any{
+		stage("stg_build", "Build", "acc_lead"), stage("stg_review", "Review", "acc_close"), stage("stg_test", "Test", "acc_test"),
+	}}, http.StatusOK)
+	item := h.startItem(list, "Route marks")
+	if r := call(t, mcp, "teammate:acc_lead", "work_advance", map[string]any{"id": item, "result": "pass", "note": "built"}); r.failed {
+		t.Fatalf("pass = %v", r)
+	}
+	if r := call(t, mcp, "teammate:acc_close", "work_advance", map[string]any{"id": item, "result": "pass", "note": "reviewed"}); r.failed {
+		t.Fatalf("pass = %v", r)
+	}
+	rows, err := h.pool.Query(context.Background(), "SELECT for_user_id, hops, body FROM collab.outbox WHERE kind = 'work.assigned' ORDER BY seq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var moves []string
+	for rows.Next() {
+		var forUser string
+		var hops int
+		var body map[string]any
+		if err := rows.Scan(&forUser, &hops, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["route"] != true || hops != 0 {
+			t.Errorf("the move to %s: hops %d, body %v", forUser, hops, body)
+		}
+		moves = append(moves, forUser)
+	}
+	if !slices.Equal(moves, []string{"acc_lead", "acc_close", "acc_test"}) {
+		t.Errorf("moves told %v", moves)
+	}
+	// A plain send isn't a route move.
+	other := h.want("carol", "POST", "/v1/work-items", map[string]any{"title": "Plain send"}, http.StatusCreated)["id"].(string)
+	h.want("carol", "POST", "/v1/work-items/"+other+"/send", map[string]any{"to": "acc_lead"}, http.StatusCreated)
+	var body map[string]any
+	if err := h.pool.QueryRow(context.Background(), "SELECT body FROM collab.outbox WHERE item_id = $1 ORDER BY seq DESC LIMIT 1", other).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["route"]; ok {
+		t.Errorf("a send's body = %v", body)
+	}
+}

@@ -137,7 +137,7 @@ The work group's page shows the workflow above its tasks, and groups open tasks 
 
 ## Agents and the hop limit
 
-Workflow moves are the route a person set, so they don't count as agent hops: a move resets the item's hops, as a person acting does. Loops are bounded by rounds instead, and the round too many goes to a person. Plain sends between agents keep the hop limit.
+Workflow moves are the route a person set, so they don't count as agent hops: a move resets the item's hops, as a person acting does. Its event to t10-automations says `"route": true`, so automations takes its `hops` of 0 as sent instead of counting on from the run that caused the move: a route of agents, such as Build, Review, Test and Merge, runs to its end. Loops are bounded by rounds instead, and the round too many goes to a person. Plain sends between agents keep the hop limit.
 
 `work_brief` and `work_workflow`, an agent teammate's tools, show an item's workflow: its stage, the stage's guide and outputs, where `pass` and `changes` go, and its rounds. The runner and Workbench's intake instruction tell an agent to start from `work_brief` and finish a stage with `work_advance`, giving the outputs the brief names, so a teammate's instructions say only how to do its role, not where to send the item or what to hand on.
 

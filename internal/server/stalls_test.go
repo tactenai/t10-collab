@@ -333,7 +333,7 @@ func TestResumeRefusals(t *testing.T) {
 	h.wantError("carol", "POST", "/v1/work-items/"+item+"/resume", map[string]any{"agent": "acc_lead"}, http.StatusConflict, "not_held")
 	h.wantError("carol", "POST", "/v1/work-items/"+item+"/resume", map[string]any{"agent": "bob"}, http.StatusBadRequest, "invalid_request")
 	h.wantError("ada", "POST", "/v1/work-items/"+item+"/resume", map[string]any{"agent": "acc_close"}, http.StatusNotFound, "not_found")
-	h.wantError("acc_test", "POST", "/v1/work-items/"+item+"/resume", map[string]any{"agent": "acc_close"}, http.StatusForbidden, "forbidden")
+	h.wantError("acc_test", "POST", "/v1/work-items/"+item+"/resume", map[string]any{"agent": "acc_close"}, http.StatusForbidden, "not_lead")
 	h.want("carol", "POST", "/v1/work-items/"+item+"/resume", map[string]any{"agent": "acc_close"}, http.StatusNoContent)
 }
 

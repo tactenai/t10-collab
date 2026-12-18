@@ -288,7 +288,16 @@ func (s *Service) Send(ctx context.Context, c policy.Caller, itemID string, send
 		return Offer{}, err
 	}
 	if !relation.CanSend() {
-		return Offer{}, policy.ErrForbidden
+		// A workflow's coordinator hands an item it doesn't hold to the
+		// person to escalate to.
+		moved, ok, err := s.Escalate(ctx, c, itemID, send.To, send.Note)
+		if !ok && err == nil {
+			err = policy.ErrForbidden
+		}
+		if err != nil {
+			return Offer{}, err
+		}
+		return Offer{ItemID: itemID, ItemTitle: moved.Title, FromUserID: c.UserID, ToUserID: send.To, Mode: ModeTransfer, Note: send.Note, State: StateAssigned}, nil
 	}
 	if item.Closed() {
 		return Offer{}, ErrItemClosed

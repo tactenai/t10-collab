@@ -32,28 +32,37 @@ const (
 
 // Stuck is an open question the sweep may re-address: one past its wait, or
 // whose recipient can no longer read the item. Lead is the item's workflow's
-// lead when the item is at a stage.
+// lead when the item is at a stage, and EscalateTo its person to escalate to
+// when the lead is an agent, the coordinator. Escalate marks a question
+// already re-addressed to that coordinator, which goes once more, to
+// EscalateTo.
 type Stuck struct {
 	Question
-	Lead     string
-	Overdue  bool
-	CantRead bool
+	Lead       string
+	EscalateTo string
+	Overdue    bool
+	CantRead   bool
+	Escalate   bool
 }
 
 // ListStuck lists a tenant's open questions never re-addressed that are past
-// their wait, or whose recipient can't read the item now.
+// their wait, or whose recipient can't read the item now; and those
+// re-addressed to a coordinator that has left them open past the agent wait.
 func ListStuck(ctx context.Context, pool *pgxpool.Pool, tenantID string) ([]Stuck, error) {
 	visible := policy.VisibleSQL("q.tenant_id", "q.to_user_id")
 	rows, err := pool.Query(ctx, fmt.Sprintf(`
-		SELECT %s, COALESCE(w.lead_id, ''),
-		       q.asked_at < now() - make_interval(mins => CASE WHEN q.to_user_id LIKE 'acc\_%%'
+		SELECT %s, COALESCE(w.lead_id, ''), CASE WHEN w.lead_id LIKE 'acc\_%%' THEN w.escalate_to ELSE '' END,
+		       COALESCE(q.readdressed_at, q.asked_at) < now() - make_interval(mins => CASE WHEN q.to_user_id LIKE 'acc\_%%'
 		           THEN COALESCE(s.agent_question_wait_minutes, $2) ELSE COALESCE(s.question_wait_minutes, $3) END),
-		       NOT EXISTS (SELECT 1 FROM collab.work_items i WHERE i.id = q.item_id AND %s)
+		       NOT EXISTS (SELECT 1 FROM collab.work_items i WHERE i.id = q.item_id AND %s),
+		       q.readdressed_at IS NOT NULL
 		FROM collab.questions q
 		JOIN collab.work_items it ON it.tenant_id = q.tenant_id AND it.id = q.item_id
 		LEFT JOIN collab.work_group_workflows w ON w.tenant_id = it.tenant_id AND w.work_group_id = it.work_group_id AND it.stage IS NOT NULL
 		LEFT JOIN collab.tenant_settings s ON s.tenant_id = q.tenant_id
-		WHERE q.tenant_id = $1 AND q.state = 'open' AND q.readdressed_at IS NULL
+		WHERE q.tenant_id = $1 AND q.state = 'open'
+		  AND (q.readdressed_at IS NULL
+		       OR (q.escalated_at IS NULL AND w.lead_id LIKE 'acc\_%%' AND q.to_user_id = w.lead_id AND w.escalate_to <> ''))
 		ORDER BY q.asked_at, q.id`, columns, visible),
 		tenantID, int(DefaultAgentWait.Minutes()), int(DefaultWait.Minutes()))
 	if err != nil {
@@ -63,7 +72,7 @@ func ListStuck(ctx context.Context, pool *pgxpool.Pool, tenantID string) ([]Stuc
 		var st Stuck
 		q := &st.Question
 		err := row.Scan(&q.ID, &q.ItemID, &q.Asker, &q.To, &q.FirstTo, &q.Question, &q.Answer, &q.AnsweredBy, &q.State, &q.Stage,
-			&q.AskedAt, &q.AnsweredAt, &q.Readdressed, &q.EndedAt, &st.Lead, &st.Overdue, &st.CantRead)
+			&q.AskedAt, &q.AnsweredAt, &q.Readdressed, &q.EndedAt, &st.Lead, &st.EscalateTo, &st.Overdue, &st.CantRead, &st.Escalate)
 		return st, err
 	})
 }
@@ -86,12 +95,26 @@ func NearestManager(roster map[string]people.Member, asker string) string {
 // went on. It does nothing to a question no longer open or already
 // re-addressed, so the sweep and a membership change can both try.
 func Readdress(ctx context.Context, tx pgx.Tx, c policy.Caller, id, to, reason string) error {
+	return readdress(ctx, tx, c, id, to, reason, `UPDATE collab.questions SET to_user_id = $3, readdressed_at = now()
+		 WHERE tenant_id = $1 AND id = $2 AND state = 'open' AND readdressed_at IS NULL AND to_user_id <> $3 AND asker_user_id <> $3
+		 RETURNING item_id, asker_user_id, first_to_user_id, asked_at`)
+}
+
+// Escalate re-addresses, a second and last time, a question the sweep
+// re-addressed to a coordinator that left it open too: to the person to
+// escalate to. It does nothing to a question no longer open or already
+// escalated.
+func Escalate(ctx context.Context, tx pgx.Tx, c policy.Caller, id, to, reason string) error {
+	return readdress(ctx, tx, c, id, to, reason, `UPDATE collab.questions SET to_user_id = $3, escalated_at = now()
+		 WHERE tenant_id = $1 AND id = $2 AND state = 'open' AND readdressed_at IS NOT NULL AND escalated_at IS NULL
+		   AND to_user_id <> $3 AND asker_user_id <> $3
+		 RETURNING item_id, asker_user_id, first_to_user_id, asked_at`)
+}
+
+func readdress(ctx context.Context, tx pgx.Tx, c policy.Caller, id, to, reason, update string) error {
 	var itemID, asker, first string
 	var askedAt time.Time
-	err := tx.QueryRow(ctx,
-		`UPDATE collab.questions SET to_user_id = $3, readdressed_at = now()
-		 WHERE tenant_id = $1 AND id = $2 AND state = 'open' AND readdressed_at IS NULL AND to_user_id <> $3 AND asker_user_id <> $3
-		 RETURNING item_id, asker_user_id, first_to_user_id, asked_at`, c.TenantID, id, to).Scan(&itemID, &asker, &first, &askedAt)
+	err := tx.QueryRow(ctx, update, c.TenantID, id, to).Scan(&itemID, &asker, &first, &askedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

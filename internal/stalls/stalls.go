@@ -133,12 +133,13 @@ func (s *Service) Take(ctx context.Context, r Result) (bool, error) {
 		if tag.RowsAffected() == 0 {
 			return nil
 		}
-		var stage, lead string
+		var stage, lead, escalate string
+		var spent bool
 		err = tx.QueryRow(ctx,
-			`SELECT COALESCE(i.stage, ''), COALESCE(w.lead_id, '') FROM collab.work_items i
+			`SELECT COALESCE(i.stage, ''), COALESCE(w.lead_id, ''), COALESCE(w.escalate_to, ''), i.autonomy_used >= COALESCE(w.autonomy, 5) FROM collab.work_items i
 			 LEFT JOIN collab.work_group_workflows w ON w.tenant_id = i.tenant_id AND w.work_group_id = i.work_group_id
 			 WHERE i.tenant_id = $1 AND i.id = $2 AND i.deleted_at IS NULL AND i.status IN ('todo', 'doing')
-			 FOR UPDATE OF i`, r.Tenant, itemID).Scan(&stage, &lead)
+			 FOR UPDATE OF i`, r.Tenant, itemID).Scan(&stage, &lead, &escalate, &spent)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -159,10 +160,16 @@ func (s *Service) Take(ctx context.Context, r Result) (bool, error) {
 			return nil
 		}
 		// Whom the mark names: who stopped a stopped run, and otherwise the
-		// lead of the workflow the item is on, or the person who sent it.
+		// lead of the workflow the item is on, or the person who sent it. A
+		// coordinator, an agent lead, is woken by its mark; its own stall goes
+		// to the person to escalate to, so it never wakes itself, and so does
+		// any stall once the item's budget is spent, as all it could do then
+		// is refused.
 		to := r.StoppedBy
 		if r.State != StateStopped {
-			if stage != "" && lead != "" {
+			if people.IsAgentID(lead) && escalate != "" && (r.Principal == lead || spent) {
+				to = escalate
+			} else if stage != "" && lead != "" {
 				to = lead
 			} else if to, err = sender(ctx, tx, r.Tenant, itemID, r.Principal); err != nil {
 				return err
@@ -204,7 +211,7 @@ func (s *Service) Take(ctx context.Context, r Result) (bool, error) {
 			notify = append(notify, to)
 		}
 		c := policy.Caller{TenantID: r.Tenant, UserID: policy.System}
-		detail := map[string]any{"user_id": r.Principal, "firing": r.Firing, "state": r.State}
+		detail := map[string]any{"user_id": r.Principal, "firing": r.Firing, "state": r.State, "attention_user_id": to}
 		if r.Reason != "" {
 			detail["reason"] = r.Reason
 		}

@@ -71,8 +71,9 @@ var collabManifest = &module.Manifest{
 			"work.offered", "work.assigned", "work.accepted", "work.declined", "work.commented", "work_group.item_added",
 			// A question to the agent, and the answer to one it asked: docs/questions.md.
 			"work.asked", "work.answered",
-			// A person woke the agent holding an item: docs/workflows.md.
-			"work.resumed",
+			// A person, or the coordinator, woke the agent holding an item; and
+			// an agent's run stalled, which wakes the coordinator: docs/workflows.md.
+			"work.resumed", "work.agent_stalled",
 		},
 	},
 }
@@ -604,6 +605,8 @@ func classify(err error) (status int, code, message string) {
 		{workitems.ErrAlreadyOwned, http.StatusConflict, "already_owned"},
 		{workitems.ErrClosed, http.StatusConflict, "item_closed"},
 		{workitems.ErrNotHeld, http.StatusConflict, "not_held"},
+		{workitems.ErrNotLead, http.StatusForbidden, "not_lead"},
+		{workitems.ErrAutonomySpent, http.StatusConflict, "autonomy_spent"},
 		{workitems.ErrWorkGroupArchived, http.StatusConflict, "work_group_archived"},
 		{workitems.ErrTooManyLinks, http.StatusConflict, "too_many_links"},
 		{workitems.ErrNotForType, http.StatusConflict, "not_for_type"},
@@ -622,6 +625,7 @@ func classify(err error) (status int, code, message string) {
 		{workgroups.ErrBadOutputs, http.StatusBadRequest, "invalid_workflow"},
 		{workgroups.ErrBadWays, http.StatusBadRequest, "invalid_workflow"},
 		{workgroups.ErrBadGates, http.StatusBadRequest, "invalid_workflow"},
+		{workgroups.ErrBadLead, http.StatusBadRequest, "invalid_workflow"},
 		{offers.ErrNotOnWorkflow, http.StatusConflict, "not_on_workflow"},
 		{offers.ErrNoWayBack, http.StatusConflict, "no_way_back"},
 		{offers.ErrCantSkip, http.StatusConflict, "cant_skip"},

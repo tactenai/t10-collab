@@ -35,6 +35,11 @@ const (
 // stage doesn't have or a value it can't hold.
 var ErrBadGates = errors.New("a stage's gates aren't valid")
 
+// ErrBadLead means an agent lead can't lead this work group's workflow: it isn't
+// on the work group or doesn't take work from it, or no person who owns the work
+// group is named to escalate to, or the autonomy isn't from 1 to 20.
+var ErrBadLead = errors.New("an agent lead must be on the work group and take work from it, with a person who owns it to escalate to, and autonomy from 1 to 20")
+
 // Condition is a closed check: the field's value is one of In. The field is
 // output.<key>, one of the stage's own choice or yes/no outputs, or
 // item.priority.

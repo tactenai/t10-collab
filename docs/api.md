@@ -52,7 +52,7 @@ Users see these as "tasks".
 | `PUT /v1/work-items/{id}/work-group` | Put an item the caller owns on a work group, or take it off with `work_group_id: ""` |
 | `DELETE /v1/work-items/{id}/owners/me` | Stop being an owner. The last owner can't (`409 last_owner`) |
 | `PUT`, `DELETE /v1/work-items/{id}/collaborators/{user}` | Add or remove a collaborator |
-| `POST /v1/work-items/{id}/resume` | Wake the agent account holding the item, `{agent}`, with no comment: `204`, or `409 not_held`. See [Resume](workflows.md#resume) |
+| `POST /v1/work-items/{id}/resume` | Wake the agent account holding the item, `{agent}`, with no comment: `204`, or `409 not_held`, or `403 not_lead` to an agent that isn't the item's coordinator. See [Resume](workflows.md#resume) |
 | `GET`, `POST /v1/work-items/{id}/comments` | Read comments, oldest first, or newest first with `order=desc` as for events, or add one: `{body, mentions?}`. `mentions` are user IDs to tell, who must be able to read the item |
 | `POST /v1/work-items/{id}/links` | Add a link: `{url, title?, kind?}`, with `url` https and at most 20 per item. `kind` is `pull_request`, `commit`, `build`, `document` or `other`, guessed from the URL when left out |
 | `DELETE /v1/work-items/{id}/links/{link}` | Remove a link |
@@ -106,7 +106,7 @@ A work group may carry a workflow: stages, each with holders, that items move th
 
 | Method and path | Does |
 | --- | --- |
-| `PUT /v1/work-groups/{id}/workflow` | Set it, as a work group owner: `{stages, rounds?, lead?, auto_start?}`. A stage is `{id?, name, holders, skip_when?, on_changes?, guide?, outputs?, next?, people_only?, not_held_by?, approvals?, pass_if?, skip_by?}`, where `next` is at most 4 ways, `{stage, when?, if?}`, each to a later stage, with a `when` on each when there are two or more and none is checked; the gates are in [workflows.md](workflows.md#gates); and `outputs` is `{properties, order?, required?}` in the form item types' fields take, plus the kind `link`, at most 12. Bad outputs, ways that don't always end (to a stage that isn't later, a split without a `when`, a way after the last stage, a stage nothing reaches), and gates that don't fit (an agent on a people-only stage, a separation from a stage that isn't earlier, approvals beyond the holders, a condition on a field the stage hasn't), answer `400 invalid_workflow` |
+| `PUT /v1/work-groups/{id}/workflow` | Set it, as a work group owner: `{stages, rounds?, lead?, escalate_to?, autonomy?, auto_start?}`. An agent `lead`, the coordinator, needs `escalate_to`, a person who owns the work group, and takes `autonomy` from 1 to 20, 5 by default ([An agent as lead](workflows.md#an-agent-as-lead)). A stage is `{id?, name, holders, skip_when?, on_changes?, guide?, outputs?, next?, people_only?, not_held_by?, approvals?, pass_if?, skip_by?}`, where `next` is at most 4 ways, `{stage, when?, if?}`, each to a later stage, with a `when` on each when there are two or more and none is checked; the gates are in [workflows.md](workflows.md#gates); and `outputs` is `{properties, order?, required?}` in the form item types' fields take, plus the kind `link`, at most 12. Bad outputs, ways that don't always end (to a stage that isn't later, a split without a `when`, a way after the last stage, a stage nothing reaches), and gates that don't fit (an agent on a people-only stage, a separation from a stage that isn't earlier, approvals beyond the holders, a condition on a field the stage hasn't), answer `400 invalid_workflow` |
 | `DELETE /v1/work-groups/{id}/workflow` | Remove it. Items stay with their holders |
 | `POST /v1/work-items/{id}/stage` | Start an item on the workflow, or, as a work group owner, put it at `stage`. Its rounds start over |
 | `POST /v1/work-items/{id}/advance` | Finish the caller's stage: `{result: "pass" or "changes", note?, to?, output?}`. `changes` needs a `note`. At a stage that goes on to several ways, a `pass` names one with `to`, or answers `409 choose_way`; otherwise `to` passes over stages that may be skipped, with a `note`. A `pass` gives the stage's outputs by key, and one that doesn't do answers `400 output_invalid` with `fields`, each key as `missing`, `invalid` or `unknown`. A link output joins the item's links. The stage's gates answer `409 gate_failed` (with `fields`), `409 way_mismatch`, `409 already_approved`, `403 people_only` or `403 separation_of_duties`; at a stage whose ways are checked, a `pass` needs no `to` |
@@ -241,8 +241,11 @@ A result's text is JSON inside one `<module_record>` tag, which marks it as data
 | `work_update` | `work:write`, teammates only | `id`, `version`, and fields to change | Edit fields or status |
 | `work_comment` | `work:write`, teammates only | `id`, `body`, `mentions?` | Comment, telling people on the item |
 | `work_link` | `work:write`, teammates only | `id`, `url`, `title?`, `kind?` | Add a link |
-| `work_send` | `work:send`, teammates only | `id`, `to`, `note`, `mode?` | Send an item |
+| `work_send` | `work:send`, teammates only | `id`, `to`, `note`, `mode?` | Send an item; a coordinator may send an item of its workflow it doesn't hold to the escalate-to person ([workflows.md](workflows.md#an-agent-as-lead)) |
 | `work_advance` | `work:send`, teammates only | `id`, `result`, `note`, `to?`, `output?` | Finish its workflow stage, giving the outputs the brief names on a pass |
+| `work_start` | `work:send`, the coordinator only | `id`, `stage?` | Start an item that isn't on the workflow, at a stage or the first |
+| `work_move` | `work:send`, the coordinator only | `id`, `stage`, `holder?`, `note` | Put an item at any stage, to `holder` when eligible |
+| `work_resume` | `work:send`, the coordinator only | `id`, `agent` | Wake the stalled agent holding an item |
 | `work_ask` | `work:send`, teammates only | `id`, `to`, `question` | Ask a colleague about an item it owns, keeping the item |
 | `work_answer` | `work:write`, teammates only | `question_id`, `answer` | Answer a question it's asked |
 | `work_transition` | `work:write`, teammates only | `id`, `transition`, `note?`, `payload?`, `version?` | Take a typed item's transition |
@@ -311,6 +314,8 @@ collab's log lines carry the request's `trace_id` and its `tenant_id`, and an ag
 | `gate_failed` | 409 | A pass doesn't meet its stage's `pass_if`; `fields` names each output with the values it must have |
 | `way_mismatch` | 409 | A pass's `to` isn't the way the stage's conditions pick |
 | `already_approved` | 409 | The caller already approved the item at a stage that needs approvals from different people |
+| `not_lead` | 403 | An agent used a coordinator's tool, or resumed an agent, on an item of a work group whose workflow it doesn't lead |
+| `autonomy_spent` | 409 | The coordinator's budget for the item is spent: it waits for a person |
 | `people_only`, `separation_of_duties` | 403 | An agent at, or skipping, a stage only people may; or someone who did a stage this one is kept apart from |
 | `question_open`, `not_open` | 409 | The asker already waits on an answer on this item; the question was answered, withdrawn or closed first |
 | `too_many_links` | 409 | The item has 20 links |

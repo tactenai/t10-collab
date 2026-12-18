@@ -39,3 +39,14 @@ FROM collab.work_item_files WHERE removed_at IS NULL GROUP BY tenant_id ORDER BY
 ```
 
 The deletion sweep logs `deleted items' files purged` with the number of files it deleted.
+
+## Workflows led by an agent
+
+Before rolling collab back past migration `0024_coordinator.sql`, put a person back as the lead of every workflow an agent leads, from the work group's page or `PUT /v1/work-groups/{id}/workflow`. To find them:
+
+```sql
+SELECT tenant_id, work_group_id, lead_id, escalate_to FROM collab.work_group_workflows WHERE lead_id LIKE 'acc\_%';
+```
+
+An older collab treats any lead as a person, so it would send items past their rounds to an agent with nothing to bound it.
+

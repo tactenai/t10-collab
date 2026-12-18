@@ -718,7 +718,7 @@ paths:
       - {$ref: "#/components/parameters/id"}
     post:
       summary: Wake the agent account holding the item, with no comment
-      description: "For a person who can read the item. Records agent.resumed, which clears its marks and resets its agent hop count, and wakes only that agent with work.resumed. 409 not_held when the agent neither owns the item nor has an offer pending on it; 403 to an agent account. See docs/workflows.md, Resume."
+      description: "For a person who can read the item. Records agent.resumed, which clears its marks and resets its agent hop count, and wakes only that agent with work.resumed. 409 not_held when the agent neither owns the item nor has an offer pending on it; 403 not_lead to an agent account other than the coordinator leading the item's work group, whose resume (the tool work_resume) spends a unit of the item's budget or answers 409 autonomy_spent. See docs/workflows.md, Resume."
       operationId: resumeAgent
       requestBody:
         required: true
@@ -1252,7 +1252,9 @@ paths:
               properties:
                 stages: {type: array, minItems: 1, maxItems: 12, items: {$ref: "#/components/schemas/Stage"}}
                 rounds: {type: integer, minimum: 1, maximum: 20, default: 3}
-                lead: {type: string, description: The caller when left out}
+                lead: {type: string, description: "The caller when left out. A person who owns the work group, or an agent teammate on it that takes its work: the coordinator"}
+                escalate_to: {type: string, description: "With an agent lead, required: a person who owns the work group, who gets an item once its budget is spent. Ignored for a person lead"}
+                autonomy: {type: integer, minimum: 1, maximum: 20, default: 5, description: "With an agent lead: the coordinator's budget per item. Ignored for a person lead"}
                 auto_start: {type: boolean, description: Start each new item on the work group at the first stage}
       responses:
         "200":
@@ -1836,6 +1838,9 @@ components:
         stages: {type: array, items: {$ref: "#/components/schemas/Stage"}}
         rounds: {type: integer, description: How many times an item may go back before it goes to the lead}
         lead: {type: string}
+        lead_kind: {type: string, enum: [person, agent], description: "agent: the lead is the coordinator. See docs/workflows.md, An agent as lead"}
+        escalate_to: {type: string, description: With an agent lead only}
+        autonomy: {type: integer, description: With an agent lead only}
         auto_start: {type: boolean}
         updated_by: {type: string}
         updated_at: {type: string, format: date-time}
@@ -1905,6 +1910,7 @@ components:
         links: {type: array, items: {$ref: "#/components/schemas/Link"}}
         stage: {type: string, description: Its stage on its work group's workflow; left out off it}
         rounds: {type: integer, description: Times it went back since it was started or put at a stage}
+        autonomy_used: {type: integer, description: "On a workflow an agent leads: the trips to the coordinator and its acts since a person last acted on the item"}
         type: {type: string, description: collab.task unless a module's}
         type_version: {type: integer, description: The type version it was last written under}
         state: {type: string, description: "Where it is in its type's lifecycle, when the type has states; status is then the state's phase"}
@@ -1922,6 +1928,7 @@ components:
             changes: {$ref: "#/components/schemas/Step"}
             skip: {type: array, items: {$ref: "#/components/schemas/Step"}, description: Later stages a pass may go to instead}
             rounds: {type: integer}
+            autonomy_used: {type: integer, description: On a workflow an agent leads}
     Link:
       type: object
       properties:
@@ -2034,6 +2041,8 @@ components:
         - already_approved
         - people_only
         - separation_of_duties
+        - not_lead
+        - autonomy_spent
         - offer_exists
         - offer_not_pending
         - org_unavailable

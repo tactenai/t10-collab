@@ -78,6 +78,12 @@ var (
 	// ErrNotHeld means the agent account a person resumes neither owns the
 	// item nor has an offer pending on it.
 	ErrNotHeld = errors.New("that agent doesn't hold the item")
+	// ErrNotLead means an agent account used a coordinator's tool on an item
+	// of a work group whose workflow it doesn't lead.
+	ErrNotLead = errors.New("only the agent leading this item's work group's workflow may do this")
+	// ErrAutonomySpent means agents have acted on the item as many times as
+	// its workflow allows since a person last did: it waits for a person.
+	ErrAutonomySpent = errors.New("the coordinator's budget for this item is spent: it waits for a person")
 	// ErrWorkGroupArchived means an archived work group takes no new items.
 	ErrWorkGroupArchived = errors.New("work group is archived")
 	// ErrNotForType means the item's type doesn't allow this, such as a work group or
@@ -112,6 +118,9 @@ type Item struct {
 	// counts the times it went back. See docs/workflows.md.
 	Stage  string `json:"stage,omitempty"`
 	Rounds int    `json:"rounds,omitempty"`
+	// AutonomyUsed counts, on a workflow an agent leads, the items's trips to
+	// the coordinator and its acts since a person last acted on it.
+	AutonomyUsed int `json:"autonomy_used,omitempty"`
 	// Type is the item's type, collab.task unless a module's, and TypeVersion
 	// the version it was last written under. Fields are the type's values.
 	// See docs/types.md.
@@ -140,7 +149,7 @@ func closed(status string) bool { return status == StatusDone || status == Statu
 const itemColumns = `i.id, i.title, i.description, i.status, i.priority, i.due_at, i.creator_id, COALESCE(i.work_group_id, ''), i.version,
 	ARRAY(SELECT o.user_id FROM collab.work_item_owners o WHERE o.tenant_id = i.tenant_id AND o.item_id = i.id ORDER BY o.user_id),
 	ARRAY(SELECT c.user_id FROM collab.work_item_collaborators c WHERE c.tenant_id = i.tenant_id AND c.item_id = i.id ORDER BY c.user_id),
-	i.created_at, i.updated_at, COALESCE(i.stage, ''), i.rounds,
+	i.created_at, i.updated_at, COALESCE(i.stage, ''), i.rounds, i.autonomy_used,
 	i.type, i.type_version, i.fields, COALESCE(i.state, ''), COALESCE(i.subject_ref, ''), i.visibility, i.departure, ` + linksColumn
 
 // scanItem reads itemColumns, and then the columns after them into extra.
@@ -148,7 +157,7 @@ func scanItem(row pgx.Row, extra ...any) (Item, error) {
 	var i Item
 	var links []byte
 	err := row.Scan(append([]any{&i.ID, &i.Title, &i.Description, &i.Status, &i.Priority, &i.DueAt, &i.CreatorID, &i.WorkGroupID, &i.Version,
-		&i.Owners, &i.Collaborators, &i.CreatedAt, &i.UpdatedAt, &i.Stage, &i.Rounds,
+		&i.Owners, &i.Collaborators, &i.CreatedAt, &i.UpdatedAt, &i.Stage, &i.Rounds, &i.AutonomyUsed,
 		&i.Type, &i.TypeVersion, &i.Fields, &i.State, &i.SubjectRef, &i.Visibility, &i.Departure, &links}, extra...)...)
 	if err == nil {
 		i.Links, err = scanLinks(links)
@@ -1297,14 +1306,12 @@ func (s *Service) AddComment(ctx context.Context, c policy.Caller, id, body stri
 // Resume wakes the agent account holding an item, for a person who can read
 // it: it records agent.resumed, which clears the item's marks, resets its agent
 // hop count as any person's act does, and wakes only that agent with
-// work.resumed. It carries no text, so the agent's brief is as it was. An agent
-// account can't resume another (policy.ErrForbidden), so agents can't keep one
-// another going.
+// work.resumed. It carries no text, so the agent's brief is as it was. The only
+// agent account that may resume another is the coordinator leading the item's
+// work group, within the item's budget, which its resume spends; any other gets
+// ErrNotLead, so agents can't keep one another going.
 func (s *Service) Resume(ctx context.Context, c policy.Caller, id, agent string) error {
-	if people.IsAgentID(c.UserID) {
-		return policy.ErrForbidden
-	}
-	if !people.IsAgentID(agent) || !people.ValidID(agent) {
+	if !people.IsAgentID(agent) || !people.ValidID(agent) || agent == c.UserID {
 		return ErrInvalid
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -1314,6 +1321,11 @@ func (s *Service) Resume(ctx context.Context, c policy.Caller, id, agent string)
 		}
 		if item.Closed() {
 			return ErrClosed
+		}
+		if people.IsAgentID(c.UserID) {
+			if err := SpendAutonomy(ctx, tx, c, item); err != nil {
+				return err
+			}
 		}
 		var holds bool
 		err = tx.QueryRow(ctx,
@@ -1506,4 +1518,54 @@ func (s *Service) CommentsSince(ctx context.Context, tenantID, itemID, userID st
 	}
 	out.LeftOut = total - len(out.Comments)
 	return out, nil
+}
+
+// Coordination is an item's coordinator: the agent leading its work group's
+// workflow, with the person to escalate to and the budget. Lead is empty when
+// the item's work group has no workflow or a person leads it.
+type Coordination struct {
+	Lead, EscalateTo string
+	Autonomy         int
+}
+
+// ReadCoordination reads the coordinator of an item's work group.
+func ReadCoordination(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, tenantID, workGroupID string) (Coordination, error) {
+	var co Coordination
+	if workGroupID == "" {
+		return co, nil
+	}
+	err := q.QueryRow(ctx,
+		`SELECT lead_id, escalate_to, autonomy FROM collab.work_group_workflows WHERE tenant_id = $1 AND work_group_id = $2 AND lead_id LIKE 'acc\_%'`,
+		tenantID, workGroupID).Scan(&co.Lead, &co.EscalateTo, &co.Autonomy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Coordination{}, nil
+	}
+	if err != nil {
+		return co, fmt.Errorf("read coordinator: %w", err)
+	}
+	return co, nil
+}
+
+// SpendAutonomy spends one unit of an item's budget for a coordinator's act
+// (start, move or resume), in the act's transaction, which holds the item's
+// lock. It answers ErrNotLead when the caller doesn't lead the item's work
+// group, and ErrAutonomySpent, changing nothing, when the budget is spent.
+func SpendAutonomy(ctx context.Context, tx pgx.Tx, c policy.Caller, item Item) error {
+	co, err := ReadCoordination(ctx, tx, c.TenantID, item.WorkGroupID)
+	if err != nil {
+		return err
+	}
+	if co.Lead == "" || co.Lead != c.UserID {
+		return ErrNotLead
+	}
+	if item.AutonomyUsed+1 > co.Autonomy {
+		return ErrAutonomySpent
+	}
+	if _, err := tx.Exec(ctx, "UPDATE collab.work_items SET autonomy_used = autonomy_used + 1 WHERE tenant_id = $1 AND id = $2",
+		c.TenantID, item.ID); err != nil {
+		return fmt.Errorf("spend autonomy: %w", err)
+	}
+	return nil
 }

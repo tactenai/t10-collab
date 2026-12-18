@@ -95,6 +95,9 @@ type Stage struct {
 	PassIf []Condition `json:"pass_if,omitempty"`
 	// SkipBy is who may pass an item over the stage: anyone, or people.
 	SkipBy string `json:"skip_by"`
+	// CodeEvents are the work group's code host events the stage moves on:
+	// merged, checks_failed or closed. See codeevents.go and docs/code-host.md.
+	CodeEvents []string `json:"code_events,omitempty"`
 }
 
 // Way is a stage a stage goes on to, and when: such as "it's a bug". When may
@@ -249,7 +252,10 @@ func (in *WorkflowInput) clean(caller string) error {
 	if err := checkWays(in.Stages); err != nil {
 		return err
 	}
-	return checkGates(in.Stages, people.IsAgentID)
+	if err := checkGates(in.Stages, people.IsAgentID); err != nil {
+		return err
+	}
+	return checkCodeEvents(in.Stages)
 }
 
 // checkWays checks the ways between stages, once each stage has its ID: each

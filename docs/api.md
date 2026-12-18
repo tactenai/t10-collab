@@ -106,14 +106,25 @@ A work group may carry a workflow: stages, each with holders, that items move th
 
 | Method and path | Does |
 | --- | --- |
-| `PUT /v1/work-groups/{id}/workflow` | Set it, as a work group owner: `{stages, rounds?, lead?, escalate_to?, autonomy?, auto_start?}`. An agent `lead`, the coordinator, needs `escalate_to`, a person who owns the work group, and takes `autonomy` from 1 to 20, 5 by default ([An agent as lead](workflows.md#an-agent-as-lead)). A stage is `{id?, name, holders, skip_when?, on_changes?, guide?, outputs?, next?, people_only?, not_held_by?, approvals?, pass_if?, skip_by?}`, where `next` is at most 4 ways, `{stage, when?, if?}`, each to a later stage, with a `when` on each when there are two or more and none is checked; the gates are in [workflows.md](workflows.md#gates); and `outputs` is `{properties, order?, required?}` in the form item types' fields take, plus the kind `link`, at most 12. Bad outputs, ways that don't always end (to a stage that isn't later, a split without a `when`, a way after the last stage, a stage nothing reaches), and gates that don't fit (an agent on a people-only stage, a separation from a stage that isn't earlier, approvals beyond the holders, a condition on a field the stage hasn't), answer `400 invalid_workflow` |
+| `PUT /v1/work-groups/{id}/workflow` | Set it, as a work group owner: `{stages, rounds?, lead?, escalate_to?, autonomy?, auto_start?}`. An agent `lead`, the coordinator, needs `escalate_to`, a person who owns the work group, and takes `autonomy` from 1 to 20, 5 by default ([An agent as lead](workflows.md#an-agent-as-lead)). A stage is `{id?, name, holders, skip_when?, on_changes?, guide?, outputs?, next?, people_only?, not_held_by?, approvals?, pass_if?, skip_by?, code_events?}`, where `next` is at most 4 ways, `{stage, when?, if?}`, each to a later stage, with a `when` on each when there are two or more and none is checked; the gates are in [workflows.md](workflows.md#gates); and `outputs` is `{properties, order?, required?}` in the form item types' fields take, plus the kind `link`, at most 12. Bad outputs, ways that don't always end (to a stage that isn't later, a split without a `when`, a way after the last stage, a stage nothing reaches), and gates that don't fit (an agent on a people-only stage, a separation from a stage that isn't earlier, approvals beyond the holders, a condition on a field the stage hasn't), and code events a stage couldn't act on (`merged` with required outputs, approvals, `pass_if` or unchecked ways; `checks_failed` with no `on_changes`), answer `400 invalid_workflow`. `code_events` is a subset of `merged`, `checks_failed` and `closed`: [code-host.md](code-host.md) |
 | `DELETE /v1/work-groups/{id}/workflow` | Remove it. Items stay with their holders |
 | `POST /v1/work-items/{id}/stage` | Start an item on the workflow, or, as a work group owner, put it at `stage`. Its rounds start over |
 | `POST /v1/work-items/{id}/advance` | Finish the caller's stage: `{result: "pass" or "changes", note?, to?, output?}`. `changes` needs a `note`. At a stage that goes on to several ways, a `pass` names one with `to`, or answers `409 choose_way`; otherwise `to` passes over stages that may be skipped, with a `note`. A `pass` gives the stage's outputs by key, and one that doesn't do answers `400 output_invalid` with `fields`, each key as `missing`, `invalid` or `unknown`. A link output joins the item's links. The stage's gates answer `409 gate_failed` (with `fields`), `409 way_mismatch`, `409 already_approved`, `403 people_only` or `403 separation_of_duties`; at a stage whose ways are checked, a `pass` needs no `to` |
-| `GET /v1/work-items/{id}/handoffs` | The item's hand-offs, oldest first: each move with its stages, result, round, who, note and output |
+| `GET /v1/work-items/{id}/handoffs` | The item's hand-offs, oldest first: each move with its stages, result, round, who (`by`, and `source`: `person`, `agent` or `code_host`), note and output |
 | `GET /v1/work-items/{id}/brief` | What a holder reads to start, in one bounded read. See [workflows.md](workflows.md#the-brief) |
 | `PUT`, `DELETE /v1/work-groups/{id}/charter` | Set the work group's charter, `{text}` of at most 8 KiB, or clear it, as a work group owner |
 | `PUT`, `DELETE /v1/work-groups/{id}/holding` | A plain work group member agrees to hold stages, or stops |
+
+## Code host hooks
+
+A work group connects GitHub, so pull request events move its items. [`code-host.md`](code-host.md) has the rules. Without `CODE_HOOK_KEY` set, every route here answers `503 code_hooks_off`.
+
+| Method and path | Does |
+| --- | --- |
+| `POST /v1/work-groups/{id}/code-hooks` | Add a hook, as a work group owner: `{provider: "github", name}`, a name of 1 to 100 characters. Answers `201` with `{id, work_group_id, provider, name, path, created_by, created_at, secret}`; no later read has `secret`. At most 5 a work group (`400 too_many_hooks`); a plain member gets `403` |
+| `GET /v1/work-groups/{id}/code-hooks` | The work group's hooks, as an owner, each with its last 10 `deliveries`: `{id, event, pull_url, outcome, items, at}` |
+| `DELETE /v1/work-groups/{id}/code-hooks/{hook}` | Remove a hook, as an owner. Later deliveries to it answer `404` |
+| `POST /hooks/v1/code/{hook}` | A GitHub delivery, with no bearer token: `X-GitHub-Event`, `X-GitHub-Delivery` and `X-Hub-Signature-256`, the body as GitHub signed it. `413` over 5 MB, `404` for an unknown or removed hook or an archived work group, `401 bad_signature`, `429 rate_limited` past 60 a minute. `ping` answers `200`, an event collab doesn't read `202`, a delivery ID already taken `200` with `repeated`; otherwise `200` with `{outcome, items}` |
 
 ## Questions
 
@@ -301,7 +312,11 @@ collab's log lines carry the request's `trace_id` and its `tenant_id`, and an ag
 | `not_accepting` | 403 | That agent account doesn't take work from the caller |
 | `not_found` | 404 | Missing, or not visible to the caller |
 | `invalid_request` | 400 | A malformed body, a bad field, or a bad cursor |
-| `invalid_workflow` | 400 | A stage's outputs, ways or gates aren't valid |
+| `invalid_workflow` | 400 | A stage's outputs, ways, gates or code events aren't valid |
+| `too_many_hooks` | 400 | The work group has 5 code host hooks |
+| `bad_signature` | 401 | A code host delivery isn't signed with its hook's secret |
+| `too_large` | 413 | A code host delivery over 5 MB |
+| `code_hooks_off` | 503 | `CODE_HOOK_KEY` isn't set on this deployment |
 | `output_invalid` | 400 | A pass's output is missing a required field, has a value that doesn't fit, or a key the stage doesn't have; `fields` names each |
 | `invalid_recipient`, `invalid_unit`, `not_on_work_group`, `holder_not_accepting` | 422 | The named person, unit or holder can't be used here |
 | `version_conflict` | 409 | Someone changed the item since it was read |
@@ -328,7 +343,7 @@ collab's log lines carry the request's `trace_id` and its `tenant_id`, and an ag
 | `requirements_unmet` | 422 | A field, payload or note the move needs is empty |
 | `invalid_type`, `type_version_stale`, `type_fixed`, `type_default_missing` | 400, 409 | On the type routes: a bad definition or tailoring, one whose tenant layer would break a rule of the ontology (the message names the rules), a version that isn't newer, a changed `visibility` or `departure`, or a tenant version with no default at its version |
 | `agent_loop` | 409 | Agents have passed it on too often, and the sending agent has no manager to send it to instead |
-| `rate_limited` | 429 | Too many sends this hour |
+| `rate_limited` | 429 | Too many sends this hour, or over 60 deliveries a minute to a code host hook |
 | `question_limit` | 429 | 5 questions on this item since it last moved: send it to the lead or a manager instead |
 | `org_unavailable` | 503 | `auth-server` couldn't answer an org question |
 | `internal_error` | 500 | Something failed here |

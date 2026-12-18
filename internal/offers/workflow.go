@@ -698,6 +698,10 @@ type move struct {
 	// unit of the item's budget; prefer is the holder it named.
 	coordinator bool
 	prefer      string
+	// source is code_host for a code host hook's move; extra goes into the
+	// event's detail with it: the hook, the delivery and the event.
+	source string
+	extra  map[string]any
 }
 
 // handoffResult is the result a hand-off records for a move.
@@ -818,6 +822,10 @@ func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.
 		if m.step.Reason != "" {
 			detail["reason"] = m.step.Reason
 		}
+		if m.source != "" {
+			detail["source"] = m.source
+		}
+		maps.Copy(detail, m.extra)
 		if err := linkOutputs(ctx, tx, c, item.ID, m.outputs, m.output); err != nil {
 			return err
 		}
@@ -886,7 +894,8 @@ func logHandoff(ctx context.Context, c policy.Caller, item workitems.Item, hando
 	}
 	slog.InfoContext(ctx, "handoff", "item", item.ID, "work_group", item.WorkGroupID, "handoff", handoff,
 		"from", m.from, "to", m.step.Stage, "result", m.handoffResult(), "round", m.rounds,
-		"by", c.UserID, "grant", c.GrantID, "for", m.step.To, "done", m.step.Done, "reason", reason, "outputs", strings.Join(outputs, ","))
+		"by", c.UserID, "grant", c.GrantID, "for", m.step.To, "done", m.step.Done, "reason", reason, "outputs", strings.Join(outputs, ","),
+		"source", m.source)
 }
 
 // holdersFor returns who of a stage's holders get an item it moves to, in
@@ -1031,10 +1040,10 @@ func recordHandoff(ctx context.Context, tx pgx.Tx, c policy.Caller, item workite
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO collab.handoffs (tenant_id, id, item_id, work_group_id, workflow_version, from_stage, to_stage, result, round,
-		   by_user_id, to_user_id, note, output, approvers)
-		 VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), $8, $9, $10, NULLIF($11, ''), $12, $13, $14)`,
+		   by_user_id, to_user_id, note, output, approvers, source)
+		 VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), $8, $9, $10, NULLIF($11, ''), $12, $13, $14, $15)`,
 		c.TenantID, id, item.ID, item.WorkGroupID, wf.Version, m.from, m.step.Stage, m.handoffResult(), m.rounds,
-		c.UserID, m.step.To, m.note, output, approvers); err != nil {
+		c.UserID, m.step.To, m.note, output, approvers, m.source); err != nil {
 		return "", fmt.Errorf("record hand-off: %w", err)
 	}
 	return id, nil

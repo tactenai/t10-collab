@@ -34,3 +34,17 @@ func TestAuditReaders(t *testing.T) {
 		t.Fatalf("the old key: %v", err)
 	}
 }
+
+// CODE_HOOK_KEY is optional: without it, collab starts and the hook routes
+// answer 503.
+func TestCodeHookKey(t *testing.T) {
+	env := map[string]string{"DATABASE_URL": "postgres://x", "AUTH_ISSUER": "http://auth", "AUTH_CLIENT_SECRET": "s"}
+	getenv := func(k string) string { return env[k] }
+	if cfg, err := Load(getenv); err != nil || cfg.CodeHookKey != "" {
+		t.Fatalf("unset = %q, %v", cfg.CodeHookKey, err)
+	}
+	env["CODE_HOOK_KEY"] = " abc123 "
+	if cfg, err := Load(getenv); err != nil || cfg.CodeHookKey != "abc123" {
+		t.Fatalf("set = %q, %v", cfg.CodeHookKey, err)
+	}
+}

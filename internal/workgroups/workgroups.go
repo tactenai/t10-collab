@@ -673,3 +673,9 @@ func (s *Service) RemoveMember(ctx context.Context, c policy.Caller, id, userID 
 		return questions.ReaddressLost(ctx, tx, c, id)
 	})
 }
+
+// LockOwned locks a work group for one of its owners: policy.ErrNotFound for
+// anyone not on it, policy.ErrForbidden for a plain member.
+func LockOwned(ctx context.Context, tx pgx.Tx, c policy.Caller, id string) error {
+	return lockOwned(ctx, tx, c, id)
+}

@@ -1,0 +1,1 @@
+{"action": "completed", "check_suite": {"conclusion": "failure", "head_sha": "abc123", "app": {"name": "GitHub Actions"}, "pull_requests": [{"number": 42, "url": "https://api.github.com/repos/acme/payments-api/pulls/42"}]}, "repository": {"full_name": "acme/payments-api", "html_url": "https://github.com/acme/payments-api"}}

@@ -1,0 +1,1 @@
+{"action": "opened", "number": 42, "pull_request": {"html_url": "https://github.com/acme/payments-api/pull/42", "number": 42, "merged": false, "head": {"sha": "abc123"}}, "repository": {"full_name": "acme/payments-api", "html_url": "https://github.com/acme/payments-api"}}

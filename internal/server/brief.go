@@ -145,6 +145,38 @@ type briefStage struct {
 	LeadKind  string `json:"lead_kind"`
 	// The stage's gates, as collab checks them at each move.
 	Gates briefGates `json:"gates"`
+	// CodeEvents are the work group's code host events that move the item
+	// at this stage without its holder, and Says what each does.
+	CodeEvents *briefCodeEvents `json:"code_events,omitempty"`
+}
+
+// briefCodeEvents are a stage's code events: see docs/code-host.md.
+type briefCodeEvents struct {
+	Events []string `json:"events"`
+	Says   string   `json:"says"`
+}
+
+// codeEventsOf says what a stage's code events do, or nil for none.
+func codeEventsOf(st workgroups.Stage, place *offers.Place) *briefCodeEvents {
+	if len(st.CodeEvents) == 0 {
+		return nil
+	}
+	var says []string
+	for _, ev := range st.CodeEvents {
+		switch ev {
+		case workgroups.CodeMerged:
+			says = append(says, "When the linked pull request is merged on the code host, the stage passes without you.")
+		case workgroups.CodeChecksFailed:
+			back := "back"
+			if place.Changes != nil && place.Changes.Name != "" {
+				back = "back to " + place.Changes.Name
+			}
+			says = append(says, "When a check fails on the linked pull request's latest commit, the item goes "+back+" without you, with the check named in the note.")
+		case workgroups.CodeClosed:
+			says = append(says, "When the linked pull request is closed without merging, the item goes to the lead.")
+		}
+	}
+	return &briefCodeEvents{Events: st.CodeEvents, Says: strings.Join(says, " ")}
 }
 
 // briefGates are what a stage asks of who holds and passes it: see
@@ -232,6 +264,10 @@ func handoffOf(h offers.Handoff, wf *workgroups.Workflow) briefHandoff {
 	if len(out.Output) == 0 {
 		out.Output = nil
 	}
+	// A code host's move is the hook's, not a person's.
+	if h.Source == offers.SourceCodeHost {
+		out.ByKind = offers.SourceCodeHost
+	}
 	if wf != nil {
 		if st, _, ok := wf.Stage(h.FromStage); ok {
 			out.FromName = st.Name
@@ -286,6 +322,7 @@ func (s *Server) brief(ctx context.Context, c policy.Caller, id string) (Brief, 
 				PeopleOnly: st.PeopleOnly, Excluded: place.Excluded, Approvals: place.Approvals, PassIf: st.PassIf,
 				Checked: place.Checked, SkipBy: st.SkipBy,
 			},
+			CodeEvents: codeEventsOf(*st, place),
 		}
 		into, err := s.Offers.LatestInto(ctx, c.TenantID, item.ID, st.ID)
 		if err != nil {

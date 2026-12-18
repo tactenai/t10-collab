@@ -1,7 +1,8 @@
 // Package sweep is the 15-minute job. The auth service publishes no change
 // events, so this module has to find out for itself. It keeps team-linked work groups
 // current, and moves work away from people who have left. It also deletes the
-// files of items deleted more than 7 days ago.
+// files of items deleted more than 7 days ago, and code host deliveries kept
+// past theirs.
 package sweep
 
 import (
@@ -16,6 +17,7 @@ import (
 	"github.com/tactenai/t10-modkit/people"
 
 	"t10-collab/internal/activity"
+	"t10-collab/internal/codehost"
 	"t10-collab/internal/policy"
 	"t10-collab/internal/stalls"
 	"t10-collab/internal/workgroups"
@@ -79,7 +81,17 @@ func (s *Sweeper) Once(ctx context.Context) error {
 		// call even when ctx has already been cancelled.
 		_, _ = conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", lock)
 	}()
-	return errors.Join(s.linkedLists(ctx), s.departures(ctx), s.forgetRunResults(ctx), s.deletedItemsFiles(ctx))
+	return errors.Join(s.linkedLists(ctx), s.departures(ctx), s.forgetRunResults(ctx), s.deletedItemsFiles(ctx), s.pruneCodeHost(ctx))
+}
+
+// pruneCodeHost forgets code host deliveries kept past 7 days, and pull
+// request heads not updated in 90.
+func (s *Sweeper) pruneCodeHost(ctx context.Context) error {
+	deliveries, pulls, err := codehost.Prune(ctx, s.pool, time.Now())
+	if deliveries+pulls > 0 {
+		slog.InfoContext(ctx, "code host deliveries pruned", "deliveries", deliveries, "pulls", pulls)
+	}
+	return err
 }
 
 // deletedItemsFiles deletes the files of items deleted over workitems.FilesKept

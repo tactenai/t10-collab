@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/tactenai/t10-modkit/people"
 
 	"t10-collab/internal/policy"
 )
@@ -30,10 +31,13 @@ type Handoff struct {
 	// Approvers are who approved, on the pass that completed a stage's
 	// approvals.
 	Approvers []string `json:"approvers,omitempty"`
+	// Source is who made the move: person, agent, or code_host for a code host
+	// hook's, whose ID is By. See docs/code-host.md.
+	Source string `json:"source"`
 }
 
 const handoffColumns = `h.id, h.item_id, h.work_group_id, h.workflow_version, COALESCE(h.from_stage, '') AS from_stage,
-	COALESCE(h.to_stage, '') AS to_stage, h.result, h.round, h.by_user_id, COALESCE(h.to_user_id, '') AS to_user_id, h.note, h.output, h.created_at, h.approvers`
+	COALESCE(h.to_stage, '') AS to_stage, h.result, h.round, h.by_user_id, COALESCE(h.to_user_id, '') AS to_user_id, h.note, h.output, h.created_at, h.approvers, h.source`
 
 func scanHandoffs(rows pgx.Rows, err error) ([]Handoff, error) {
 	if err != nil {
@@ -46,7 +50,29 @@ func scanHandoffs(rows pgx.Rows, err error) ([]Handoff, error) {
 	if found == nil {
 		found = []Handoff{}
 	}
+	for i := range found {
+		found[i].Source = sourceOf(found[i].Source, found[i].By)
+	}
 	return found, nil
+}
+
+// Sources of a hand-off.
+const (
+	SourcePerson   = "person"
+	SourceAgent    = "agent"
+	SourceCodeHost = "code_host"
+)
+
+// sourceOf reads a hand-off's stored source: empty is a person's or an
+// agent's move, told apart by the maker's ID.
+func sourceOf(stored, by string) string {
+	switch {
+	case stored != "":
+		return stored
+	case people.IsAgentID(by):
+		return SourceAgent
+	}
+	return SourcePerson
 }
 
 // Handoffs lists an item's hand-offs, oldest first, for someone who can read

@@ -339,6 +339,12 @@ func readRow(ctx context.Context, q policy.Querier, tenantID, id string) (Item, 
 	return item, nil
 }
 
+// ReadAny reads an item with no access check, for a caller whose right comes
+// from somewhere else, such as a code host hook on the item's work group.
+func ReadAny(ctx context.Context, q policy.Querier, tenantID, id string) (Item, error) {
+	return readRow(ctx, q, tenantID, id)
+}
+
 // LockRow locks an item with no access check, for a caller whose right comes from
 // somewhere else, such as an offer it holds.
 //

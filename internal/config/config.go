@@ -39,6 +39,10 @@ type Config struct {
 	// (COLLAB_FILE_BYTES, COLLAB_ACCOUNT_FILE_BYTES, COLLAB_TENANT_FILE_BYTES).
 	// Zero keeps the defaults: 5 MB, 50 MB and 1 GB.
 	FileBytes, AccountFileBytes, TenantFileBytes int64
+	// CodeHookKey is the key each code host hook's secret is derived from
+	// (CODE_HOOK_KEY). Empty, the hook routes answer 503. A new key breaks
+	// every hook: see docs/code-host.md.
+	CodeHookKey string
 }
 
 // removedSettings are settings collab no longer reads, each with what
@@ -66,6 +70,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AutomationsURL: strings.TrimRight(getenv("AUTOMATIONS_URL"), "/"),
 		AuditReaders:   groups.ParseReaders(getenv("AUDIT_READERS")),
 		GroupReaders:   groups.ParseReaders(getenv("GROUP_READERS")),
+		CodeHookKey:    strings.TrimSpace(getenv("CODE_HOOK_KEY")),
 	}
 	for key, into := range map[string]*int64{
 		"COLLAB_FILE_BYTES": &cfg.FileBytes, "COLLAB_ACCOUNT_FILE_BYTES": &cfg.AccountFileBytes, "COLLAB_TENANT_FILE_BYTES": &cfg.TenantFileBytes,

@@ -15,6 +15,7 @@ import (
 
 	"github.com/tactenai/t10-modkit/verifier"
 	"t10-collab/internal/activity"
+	"t10-collab/internal/codehost"
 	"t10-collab/internal/config"
 	"t10-collab/internal/db"
 	"t10-collab/internal/events"
@@ -88,10 +89,15 @@ func run() error {
 	org := people.New(people.Options{URL: cfg.AuthURL, ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret})
 	items := workitems.NewService(pool, org)
 	items.SetFileLimits(workitems.FileLimits{File: cfg.FileBytes, Account: cfg.AccountFileBytes, Tenant: cfg.TenantFileBytes})
+	moves := offers.NewService(pool, org, items)
+	if cfg.CodeHookKey == "" {
+		slog.Warn("CODE_HOOK_KEY isn't set: code host hooks answer 503")
+	}
 	api := server.New(server.Deps{
 		Pool: pool, Verifier: tokens, Org: org, Admins: roles.New(cfg.AuthURL, org.ServiceToken, org), Items: items, Types: types.NewStore(pool),
-		Offers: offers.NewService(pool, org, items), WorkGroups: workgroups.NewService(pool, org), Activity: activity.NewService(pool),
+		Offers: moves, WorkGroups: workgroups.NewService(pool, org), Activity: activity.NewService(pool),
 		Docs: docs, AuditReaders: cfg.AuditReaders, GroupReaders: cfg.GroupReaders,
+		CodeHooks: codehost.NewService(pool, cfg.CodeHookKey, moves),
 	})
 	go sweep.New(pool, org).Run(ctx)
 	go events.New(pool, cfg.AutomationsURL, org.ServiceToken).Run(ctx)

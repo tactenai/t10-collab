@@ -20,6 +20,7 @@ import (
 
 	"github.com/tactenai/t10-modkit/verifier"
 	"t10-collab/internal/activity"
+	"t10-collab/internal/codehost"
 	"t10-collab/internal/db"
 	"t10-collab/internal/offers"
 	"t10-collab/internal/policy"
@@ -183,9 +184,10 @@ func newHarness(t *testing.T) *harness {
 	}
 	o.set("active", acme+"/ada", acme+"/bob", acme+"/carol", acme+"/dan", acme+"/eve", globex+"/gus")
 	items := workitems.NewService(pool, o)
+	moves := offers.NewService(pool, o, items)
 	s := New(Deps{
-		Pool: pool, Verifier: tokens{}, Org: o, Items: items,
-		Offers: offers.NewService(pool, o, items), WorkGroups: workgroups.NewService(pool, o), Activity: activity.NewService(pool),
+		Pool: pool, Verifier: tokens{}, Org: o, Items: items, CodeHooks: codehost.NewService(pool, testHookKey, moves),
+		Offers: moves, WorkGroups: workgroups.NewService(pool, o), Activity: activity.NewService(pool),
 		Types: types.NewStore(pool), GroupReaders: []string{"t10-memory"},
 	})
 	ts := httptest.NewServer(s.Handler())

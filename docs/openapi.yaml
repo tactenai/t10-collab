@@ -1235,6 +1235,89 @@ paths:
       responses:
         "204": {description: Stopped}
         default: {$ref: "#/components/responses/Error"}
+  /v1/work-groups/{id}/code-hooks:
+    parameters:
+      - {$ref: "#/components/parameters/id"}
+    get:
+      summary: The work group's code host hooks, with their recent deliveries, as a work group owner
+      description: "403 to a plain member, 404 to anyone not on the work group, 503 code_hooks_off without CODE_HOOK_KEY. See docs/code-host.md."
+      operationId: listCodeHooks
+      responses:
+        "200":
+          description: The hooks, without secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hooks: {type: array, items: {$ref: "#/components/schemas/CodeHook"}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      summary: Add a code host hook, as a work group owner
+      description: "The answer carries the secret, which no later read does. At most 5 a work group (400 too_many_hooks). Recorded as work_group.code_hook_added."
+      operationId: addCodeHook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, name]
+              properties:
+                provider: {type: string, enum: [github]}
+                name: {type: string, minLength: 1, maxLength: 100}
+      responses:
+        "201":
+          description: The hook, with its secret
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CodeHook"}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/work-groups/{id}/code-hooks/{hook}:
+    parameters:
+      - {$ref: "#/components/parameters/id"}
+      - {name: hook, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Remove a code host hook, as a work group owner
+      description: Later deliveries to it answer 404. Recorded as work_group.code_hook_removed.
+      operationId: removeCodeHook
+      responses:
+        "204": {description: Removed}
+        default: {$ref: "#/components/responses/Error"}
+  /hooks/v1/code/{hook}:
+    parameters:
+      - {name: hook, in: path, required: true, schema: {type: string}}
+    post:
+      summary: A code host delivery, signed with the hook's secret
+      description: >-
+        No bearer token: X-Hub-Signature-256 must be the HMAC-SHA256 of the exact body under the hook's secret.
+        413 over 5 MB, 404 for an unknown or removed hook or one on an archived work group, 401 bad_signature,
+        429 rate_limited past 60 a minute, 503 code_hooks_off without CODE_HOOK_KEY. Nothing is recorded from a
+        request that fails a check, and the payload is never kept. See docs/code-host.md.
+      operationId: deliverCodeEvent
+      security: []
+      parameters:
+        - {name: X-GitHub-Event, in: header, required: true, schema: {type: string}}
+        - {name: X-GitHub-Delivery, in: header, required: true, schema: {type: string}}
+        - {name: X-Hub-Signature-256, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, description: The payload as GitHub sends it}
+      responses:
+        "200":
+          description: Taken, a ping, or a delivery already taken (repeated)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome: {type: string, enum: [moved, no_item, no_stage, stale_commit, ignored]}
+                  items: {type: array, items: {type: string}}
+                  repeated: {type: boolean}
+        "202": {description: An event collab doesn't read; nothing changed}
+        default: {$ref: "#/components/responses/Error"}
   /v1/work-groups/{id}/workflow:
     parameters:
       - {$ref: "#/components/parameters/id"}
@@ -1767,6 +1850,10 @@ components:
         approvals: {type: integer, minimum: 2, maximum: 5, description: "How many different people must pass this stage; only on a people_only stage with at least that many holders"}
         pass_if: {type: array, items: {$ref: "#/components/schemas/Condition"}, description: The values the stage's own choice or yes/no outputs must have for a pass}
         skip_by: {type: string, enum: [anyone, people], description: "Who may pass an item over this stage; anyone when left out"}
+        code_events:
+          type: array
+          items: {type: string, enum: [merged, checks_failed, closed]}
+          description: "The work group's code host events that move the item at this stage: merged passes, checks_failed sends back, closed goes to the lead. See docs/code-host.md"
         outputs:
           type: object
           description: "What a pass of this stage owes: at most 12 fields in the form item types use, plus link, and which are required. Left out, it owes nothing"
@@ -1813,6 +1900,31 @@ components:
         output: {type: object}
         at: {type: string, format: date-time}
         approvers: {type: array, items: {type: string}, description: Who approved, on the pass that completed a stage's approvals}
+        source: {type: string, enum: [person, agent, code_host], description: "Who made the move: code_host for a code host hook's, whose ID is by"}
+    CodeHook:
+      type: object
+      properties:
+        id: {type: string, description: "hk_ and 32 hex characters"}
+        work_group_id: {type: string}
+        provider: {type: string, enum: [github]}
+        name: {type: string}
+        path: {type: string, description: "/hooks/v1/code/{id}: Workbench serves it at its public address"}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+        secret: {type: string, description: Only in the answer to adding the hook}
+        deliveries:
+          type: array
+          description: The last 10, newest first
+          items: {$ref: "#/components/schemas/CodeDelivery"}
+    CodeDelivery:
+      type: object
+      properties:
+        id: {type: string, description: X-GitHub-Delivery}
+        event: {type: string}
+        pull_url: {type: string}
+        outcome: {type: string, enum: [moved, no_item, no_stage, stale_commit, ignored]}
+        items: {type: array, items: {type: string}, description: The items it moved}
+        at: {type: string, format: date-time}
     Question:
       type: object
       properties:
@@ -2053,3 +2165,7 @@ components:
         - question_open
         - question_limit
         - not_open
+        - too_many_hooks
+        - bad_signature
+        - too_large
+        - code_hooks_off

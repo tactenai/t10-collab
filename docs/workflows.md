@@ -29,7 +29,8 @@ A work group can have one **workflow**: stages in order. Each stage has
 - **skip when**: when the holder before may pass the item over this stage, such as "Only docs changed", or none when it can't be skipped. Not on the first stage;
 - **outputs**: the fields a pass of this stage owes, such as Build's pull request and test result. See [What a stage hands on](#what-a-stage-hands-on);
 - **goes on to**: the next stage in order by default, or up to 4 **ways**, each to a later stage with a **when**, such as "it's a bug", or an **if** collab checks. See [Branches](#branches);
-- **gates**: who may hold and pass it, how many people must approve it, and what its outputs must say for a pass. All off unless the owner turns them on. See [Gates](#gates).
+- **gates**: who may hold and pass it, how many people must approve it, and what its outputs must say for a pass. All off unless the owner turns them on. See [Gates](#gates);
+- **code events**: `code_events`, which of the work group's code host events move the item at this stage without its holder: `merged` passes, `checks_failed` sends back, `closed` goes to the lead. None unless the owner ticks them. See [code-host.md](code-host.md).
 
 And the workflow has
 
@@ -87,7 +88,7 @@ A link output also joins the item's links, once per URL, so the task's links sti
 
 ## Hand-offs
 
-Every move is kept as a **hand-off**, written in the move's transaction and never changed: the stage it left and the one it reached, the result, the round, who made it and for whom, the note, the output and the workflow's version. The results are `pass`, `changes`, `moved` (a work group owner's move), `started` (a start at a stage, by hand or by "start new items"), `lead` (a round too many, no holder left, a separation nobody else can take, or too few approvers; the event's detail has the reason) and `approved` (one approval short of the last at a stage that needs several). A pass that completes approvals lists `approvers`. `workflow.moved` names its hand-off as `handoff_id`. `GET /v1/work-items/{id}/handoffs` lists them, oldest first, for whoever reads the item, and 404 for anyone else.
+Every move is kept as a **hand-off**, written in the move's transaction and never changed: the stage it left and the one it reached, the result, the round, who made it (`by`) and how (`source`: `person`, `agent`, or `code_host` for a code host hook's move, whose ID is `by`) and for whom, the note, the output and the workflow's version. The results are `pass`, `changes`, `moved` (a work group owner's move), `started` (a start at a stage, by hand or by "start new items"), `lead` (a round too many, no holder left, a separation nobody else can take, or too few approvers; the event's detail has the reason) and `approved` (one approval short of the last at a stage that needs several). A pass that completes approvals lists `approvers`. `workflow.moved` names its hand-off as `handoff_id`. `GET /v1/work-items/{id}/handoffs` lists them, oldest first, for whoever reads the item, and 404 for anyone else.
 
 ## The charter
 
@@ -99,7 +100,7 @@ A work group carries a **charter**: its owners' conventions and definition of do
 
 - the item, with its fields and links;
 - its work group's charter;
-- its stage, with the guide, the outputs a pass owes, its gates (people only, who is excluded, approvals needed and given, `pass_if`, whether its ways are checked, and `skip_by`), where `pass` and `changes` take it and the stages it may skip to;
+- its stage, with the guide, the outputs a pass owes, its gates (people only, who is excluded, approvals needed and given, `pass_if`, whether its ways are checked, and `skip_by`), its `code_events` with what each does, where `pass` and `changes` take it and the stages it may skip to;
 - the hand-off that brought it to its stage, or, off a workflow, the pending or latest offer that brought it to the caller;
 - each earlier stage's latest output;
 - the open questions the caller asked or is asked, and its own questions answered since it last acted, with the answer;
@@ -196,17 +197,19 @@ An agent teammate's run can end with the agent still holding the item: done with
 | `POST /v1/work-items/{id}/resume` | A person who can read it | Wake the agent holding it, `{agent}`, with no comment: [Resume](#resume) |
 | `GET /v1/work-items/{id}/brief`, tool `work_brief` | Readers | The brief |
 | `GET /v1/work-items/{id}`, tool `work_workflow` | Readers | `workflow`: the workflow, the item's `stage`, where `pass` (or each of its `ways`) and `changes` take it, and the stages it may `skip` to |
+| `POST`, `GET /v1/work-groups/{id}/code-hooks`, `DELETE …/code-hooks/{hook}` | Work group owner | Add, list and remove code host hooks: [code-host.md](code-host.md) |
+| `POST /hooks/v1/code/{hook}` | GitHub, signed | A delivery: [code-host.md](code-host.md) |
 | Tool `work_advance` | Agent teammates | As `advance` |
 | Tools `work_start`, `work_move`, `work_resume` | The coordinator | [An agent as lead](#an-agent-as-lead); others get `403 not_lead`, a spent budget `409 autonomy_spent` |
 
 ## Data
 
-`collab.work_group_workflows` holds a work group's workflow as one JSON document with a version, and `auto_start`; a stage's `outputs` are part of it. `collab.work_items` gains `stage`, `rounds` and `autonomy_used`, and `collab.work_group_workflows` `escalate_to` and `autonomy`. A stage's gates are part of its JSON. A move is recorded as an `assigned` offer, as a send is (one per approver at a stage that needs several), a row in `collab.handoffs`, append-only, with `approvers` on a pass that completes approvals, and the event `workflow.moved` with the stages, the result, the round, the note and the hand-off's ID. `collab.work_groups` holds the charter with `charter_by` and `charter_at`, and the `template` a client made it from; `collab.work_group_members` holds each member's `team_role`. `collab.stalls` holds the marks, with their state, reason, stopper and the person they name (`attention_user_id`), and `collab.run_results` the firings taken.
+`collab.work_group_workflows` holds a work group's workflow as one JSON document with a version, and `auto_start`; a stage's `outputs` are part of it. `collab.work_items` gains `stage`, `rounds` and `autonomy_used`, and `collab.work_group_workflows` `escalate_to` and `autonomy`. A stage's gates are part of its JSON. A move is recorded as an `assigned` offer, as a send is (one per approver at a stage that needs several), a row in `collab.handoffs`, append-only, with `approvers` on a pass that completes approvals, and the event `workflow.moved` with the stages, the result, the round, the note and the hand-off's ID. `collab.work_groups` holds the charter with `charter_by` and `charter_at`, and the `template` a client made it from; `collab.work_group_members` holds each member's `team_role`. A stage's `code_events` are part of its JSON, and `collab.handoffs` has `source`; `collab.code_hooks`, `collab.code_deliveries` and `collab.code_pulls` hold the hooks, the deliveries taken and each pull request's head ([code-host.md](code-host.md)). `collab.stalls` holds the marks, with their state, reason, stopper and the person they name (`attention_user_id`), and `collab.run_results` the firings taken.
 
 ## Not now
 
 - Conditions on anything but a stage's own choice or yes/no outputs and the item's priority, such as changed files, numbers or text. "Skip when" and an unchecked way's "when" are still judged by the holder.
-- Checks against the world: collab checks values, never that a pull request exists or a test ran.
+- Checks against the world: collab checks values, never that a pull request exists or a test ran. A code host's events are the exception it listens for: merged, a failed check and closed ([code-host.md](code-host.md)). A check that passed doesn't pass a stage yet; that needs a call to GitHub with a token.
 - Waiving a gate for one item. A work group owner's move steps round a stage instead, recorded as `moved`.
 - Parallel stages, where a task sits at two stages at once and a meeting stage waits for both.
 - Changes that go back the way the item came, at a stage where ways meet.

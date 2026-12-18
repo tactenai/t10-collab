@@ -25,6 +25,7 @@ import (
 
 	"github.com/tactenai/t10-modkit/verifier"
 	"t10-collab/internal/activity"
+	"t10-collab/internal/codehost"
 	"t10-collab/internal/offers"
 	"t10-collab/internal/ontology"
 	"t10-collab/internal/policy"
@@ -124,6 +125,9 @@ type Deps struct {
 	// GroupReaders are the services that may read who is in which work group
 	// (GROUP_READERS). Empty, nobody may.
 	GroupReaders []string
+	// CodeHooks, when nil or without its key, turns the code host hook routes
+	// off: they answer 503. See docs/code-host.md.
+	CodeHooks *codehost.Service
 }
 
 // Server handles the API.
@@ -207,6 +211,9 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v1/work-groups/{id}/charter", policy.ActionWrite, s.handleClearCharter},
 		{"PUT", "/v1/work-groups/{id}/holding", policy.ActionWrite, s.handleHolding(true)},
 		{"DELETE", "/v1/work-groups/{id}/holding", policy.ActionWrite, s.handleHolding(false)},
+		{"GET", "/v1/work-groups/{id}/code-hooks", policy.ActionRead, s.handleListCodeHooks},
+		{"POST", "/v1/work-groups/{id}/code-hooks", policy.ActionWrite, s.handleAddCodeHook},
+		{"DELETE", "/v1/work-groups/{id}/code-hooks/{hook}", policy.ActionWrite, s.handleRemoveCodeHook},
 
 		{"GET", "/v1/types", policy.ActionRead, s.handleListTypes},
 
@@ -265,6 +272,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(key, telemetry.Wrap(key, s.auditReader(s.handleAuditItem)))
 	key = "POST " + mcpRoute
 	mux.Handle(key, telemetry.Wrap(key, http.HandlerFunc(s.handleMCP)))
+	key = "POST " + codeDeliveryRoute
+	mux.Handle(key, telemetry.Wrap(key, http.HandlerFunc(s.handleCodeDelivery)))
 	if s.Docs != nil {
 		// Every method, so the handler answers 405 for the ones it doesn't take.
 		mux.Handle(docsmcp.Route, telemetry.Wrap("POST "+docsmcp.Route, s.Docs))
@@ -626,6 +635,14 @@ func classify(err error) (status int, code, message string) {
 		{workgroups.ErrBadWays, http.StatusBadRequest, "invalid_workflow"},
 		{workgroups.ErrBadGates, http.StatusBadRequest, "invalid_workflow"},
 		{workgroups.ErrBadLead, http.StatusBadRequest, "invalid_workflow"},
+		{workgroups.ErrBadCodeEvents, http.StatusBadRequest, "invalid_workflow"},
+		{codehost.ErrNoKey, http.StatusServiceUnavailable, "code_hooks_off"},
+		{codehost.ErrInvalid, http.StatusBadRequest, "invalid_request"},
+		{codehost.ErrNoDelivery, http.StatusBadRequest, "invalid_request"},
+		{codehost.ErrTooMany, http.StatusBadRequest, "too_many_hooks"},
+		{codehost.ErrArchived, http.StatusConflict, "work_group_archived"},
+		{codehost.ErrUnsigned, http.StatusUnauthorized, "bad_signature"},
+		{codehost.ErrRateLimited, http.StatusTooManyRequests, "rate_limited"},
 		{offers.ErrNotOnWorkflow, http.StatusConflict, "not_on_workflow"},
 		{offers.ErrNoWayBack, http.StatusConflict, "no_way_back"},
 		{offers.ErrCantSkip, http.StatusConflict, "cant_skip"},

@@ -50,6 +50,7 @@ func TestOpenAPIMatchesTheRoutes(t *testing.T) {
 	routes["POST "+mcpRoute] = true
 	routes["GET "+auditItemRoute] = true
 	routes["POST "+runsRoute] = true
+	routes["POST "+codeDeliveryRoute] = true
 	routes["GET "+groups.MembersRoute] = true
 	routes["GET "+groups.OfRoute] = true
 	routes["POST /docs/mcp"] = true

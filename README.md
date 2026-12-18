@@ -18,7 +18,7 @@ Multi-tenant task and work item collaboration service for the t10 platform.
 
 ## Status
 
-Built and in use. Workbench is its client, and agents reach it over MCP at `/mcp`. [`docs/design.md`](docs/design.md) describes it as built, [`docs/workflows.md`](docs/workflows.md) covers work group workflows, [`docs/api.md`](docs/api.md) is the API reference for routes, agent tools and the events it posts, and [`docs/development.md`](docs/development.md) is for developers changing it.
+Built and in use. Workbench is its client, and agents reach it over MCP at `/mcp`. [`docs/design.md`](docs/design.md) describes it as built, [`docs/workflows.md`](docs/workflows.md) covers work group workflows, [`docs/code-host.md`](docs/code-host.md) connecting GitHub to them, [`docs/api.md`](docs/api.md) is the API reference for routes, agent tools and the events it posts, and [`docs/development.md`](docs/development.md) is for developers changing it.
 
 ### Changes from the design
 

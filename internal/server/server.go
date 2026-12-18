@@ -562,6 +562,12 @@ func failure(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "output_invalid", "message": bad.Error(), "fields": bad.Fields})
 		return
 	}
+	var gate *offers.GateError
+	if errors.As(err, &gate) {
+		// Each field with the values its stage's pass_if allows.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "gate_failed", "message": gate.Error(), "fields": gate.Fields})
+		return
+	}
 	status, code, message := classify(err)
 	if status == http.StatusInternalServerError {
 		slog.ErrorContext(r.Context(), "request failed", "route", r.Pattern, "error", err)
@@ -575,6 +581,10 @@ func classify(err error) (status int, code, message string) {
 	var bad *offers.OutputError
 	if errors.As(err, &bad) {
 		return http.StatusBadRequest, "output_invalid", bad.Error()
+	}
+	var gate *offers.GateError
+	if errors.As(err, &gate) {
+		return http.StatusConflict, "gate_failed", gate.Error()
 	}
 	for _, m := range []struct {
 		target error
@@ -611,10 +621,15 @@ func classify(err error) (status int, code, message string) {
 		{workgroups.ErrHolderNotAccepting, http.StatusUnprocessableEntity, "holder_not_accepting"},
 		{workgroups.ErrBadOutputs, http.StatusBadRequest, "invalid_workflow"},
 		{workgroups.ErrBadWays, http.StatusBadRequest, "invalid_workflow"},
+		{workgroups.ErrBadGates, http.StatusBadRequest, "invalid_workflow"},
 		{offers.ErrNotOnWorkflow, http.StatusConflict, "not_on_workflow"},
 		{offers.ErrNoWayBack, http.StatusConflict, "no_way_back"},
 		{offers.ErrCantSkip, http.StatusConflict, "cant_skip"},
 		{offers.ErrChooseWay, http.StatusConflict, "choose_way"},
+		{offers.ErrWayMismatch, http.StatusConflict, "way_mismatch"},
+		{offers.ErrAlreadyApproved, http.StatusConflict, "already_approved"},
+		{offers.ErrPeopleOnly, http.StatusForbidden, "people_only"},
+		{offers.ErrSeparation, http.StatusForbidden, "separation_of_duties"},
 		{offers.ErrAlreadyOwner, http.StatusConflict, "already_owner"},
 		{offers.ErrItemClosed, http.StatusConflict, "item_closed"},
 		{offers.ErrOfferExists, http.StatusConflict, "offer_exists"},
@@ -747,7 +762,7 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request, c policy.
 		failure(w, r, err)
 		return
 	}
-	place, err := s.Offers.PlaceOf(r.Context(), c.TenantID, item)
+	place, err := s.Offers.PlaceOf(r.Context(), c, item)
 	if err != nil {
 		failure(w, r, err)
 		return

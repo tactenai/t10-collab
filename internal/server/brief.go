@@ -113,6 +113,26 @@ type briefStage struct {
 	// MaxRounds is how often the item may go back before it goes to Lead.
 	MaxRounds int    `json:"max_rounds"`
 	Lead      string `json:"lead"`
+	// The stage's gates, as collab checks them at each move.
+	Gates briefGates `json:"gates"`
+}
+
+// briefGates are what a stage asks of who holds and passes it: see
+// docs/workflows.md, "Gates".
+type briefGates struct {
+	// PeopleOnly: no agent holds, passes or sends back this stage.
+	PeopleOnly bool `json:"people_only"`
+	// Excluded are who may not hold the stage for this item, having done a
+	// stage it's kept apart from.
+	Excluded []string `json:"excluded,omitempty"`
+	// Approvals is how many people must pass the stage and who have.
+	Approvals *offers.Approvals `json:"approvals,omitempty"`
+	// PassIf are the values the stage's outputs must have for a pass.
+	PassIf []workgroups.Condition `json:"pass_if,omitempty"`
+	// Checked: collab picks the way by each way's if, so pass without to.
+	Checked bool `json:"checked,omitempty"`
+	// SkipBy is who may pass an item over this stage: anyone, or people.
+	SkipBy string `json:"skip_by"`
 }
 
 type briefHandoff struct {
@@ -219,7 +239,7 @@ func (s *Server) brief(ctx context.Context, c policy.Caller, id string) (Brief, 
 			b.WorkGroup.Charter = words(list.Charter.Text, list.Charter.By)
 		}
 	}
-	place, err := s.Offers.PlaceOf(ctx, c.TenantID, item)
+	place, err := s.Offers.PlaceOf(ctx, c, item)
 	if err != nil {
 		return Brief{}, err
 	}
@@ -232,6 +252,10 @@ func (s *Server) brief(ctx context.Context, c policy.Caller, id string) (Brief, 
 		b.Stage = &briefStage{
 			ID: st.ID, Name: st.Name, Guide: words(st.Guide, wf.UpdatedBy), SkipWhen: st.SkipWhen, Outputs: st.Outputs,
 			Pass: place.Pass, Ways: place.Ways, Changes: place.Changes, Skip: place.Skip, Rounds: place.Rounds, MaxRounds: wf.Rounds, Lead: wf.Lead,
+			Gates: briefGates{
+				PeopleOnly: st.PeopleOnly, Excluded: place.Excluded, Approvals: place.Approvals, PassIf: st.PassIf,
+				Checked: place.Checked, SkipBy: st.SkipBy,
+			},
 		}
 		into, err := s.Offers.LatestInto(ctx, c.TenantID, item.ID, st.ID)
 		if err != nil {

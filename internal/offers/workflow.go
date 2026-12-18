@@ -34,7 +34,38 @@ const (
 	ResultMoved   = "moved"
 	ResultStarted = "started"
 	ResultLead    = "lead"
+	// ResultApproved is one approval at a stage that needs several, which
+	// doesn't move the item yet.
+	ResultApproved = "approved"
 )
+
+// Reasons an item goes to the lead instead of a stage's holder.
+const (
+	ReasonRounds          = "rounds"
+	ReasonHolderGone      = "holder_gone"
+	ReasonSeparation      = "separation_of_duties"
+	ReasonTooFewApprovers = "too_few_approvers"
+)
+
+// GateError means a pass doesn't meet its stage's pass_if. Fields names each
+// output whose value isn't allowed, with the values it must have: the
+// stage's own keys and values, never a value anyone wrote.
+type GateError struct {
+	Fields map[string][]any
+}
+
+func (e *GateError) Error() string {
+	parts := make([]string, 0, len(e.Fields))
+	for _, key := range slices.Sorted(maps.Keys(e.Fields)) {
+		values := make([]string, 0, len(e.Fields[key]))
+		for _, v := range e.Fields[key] {
+			values = append(values, fmt.Sprint(v))
+		}
+		parts = append(parts, key+" must be "+strings.Join(values, " or "))
+	}
+	return "this stage passes only when " + strings.Join(parts, ", ") +
+		": send the item back with changes, or fix it and pass again"
+}
 
 // OutputError means a pass's output doesn't do for its stage. Fields names
 // each field that doesn't, with why: missing, invalid or unknown. The keys
@@ -65,6 +96,18 @@ var (
 	// ErrChooseWay means a pass didn't name a way at a stage that goes on to
 	// several: it must pass to one of them.
 	ErrChooseWay = errors.New("this stage goes on to several ways: pass to one of them")
+	// ErrPeopleOnly means an agent account tried to pass, send back or skip
+	// over a stage only people may.
+	ErrPeopleOnly = errors.New("only people may pass, send back or skip this stage")
+	// ErrSeparation means the caller did a stage this one is kept apart from,
+	// so someone else must hold it.
+	ErrSeparation = errors.New("whoever did an earlier stage of this item can't hold this one: someone else must")
+	// ErrAlreadyApproved means the caller already approved the item at this
+	// stage, which needs approvals from different people.
+	ErrAlreadyApproved = errors.New("you already approved this item at this stage: it waits for someone else's approval")
+	// ErrWayMismatch means a pass named a way other than the one the stage's
+	// conditions pick.
+	ErrWayMismatch = errors.New("this stage's ways are chosen by their conditions, and the pass's output and the item lead another way: pass without to")
 )
 
 // Step is where a result would take an item.
@@ -80,7 +123,10 @@ type Step struct {
 	Skips []string `json:"skips,omitempty"`
 	// When says when to take this way, at a stage that goes on to several.
 	When string `json:"when,omitempty"`
-	Done bool   `json:"done,omitempty"`
+	// If is the condition that takes this way, at a stage whose ways are
+	// checked.
+	If   *workgroups.Condition `json:"if,omitempty"`
+	Done bool                  `json:"done,omitempty"`
 	// Reason says why it leaves the workflow: rounds when it went back too
 	// often, so it goes to the lead.
 	Reason string `json:"reason,omitempty"`
@@ -103,6 +149,21 @@ type Place struct {
 	// skip_when the holder judges true.
 	Skip   []Step `json:"skip,omitempty"`
 	Rounds int    `json:"rounds"`
+	// Checked says the stage's ways are chosen by their conditions, so a pass
+	// names none: collab takes the first whose if holds, else the one without.
+	Checked bool `json:"checked,omitempty"`
+	// Excluded are who may not hold the stage for this item, because they did a
+	// stage it's kept apart from.
+	Excluded []string `json:"excluded,omitempty"`
+	// Approvals is how many approvals the stage needs and who gave them since
+	// the item reached it, at a stage that needs several.
+	Approvals *Approvals `json:"approvals,omitempty"`
+}
+
+// Approvals are where a stage that needs several approvals stands.
+type Approvals struct {
+	Needed int      `json:"needed"`
+	Given  []string `json:"given"`
 }
 
 // stepTo is a move to a stage.
@@ -114,23 +175,85 @@ func stepTo(st workgroups.Stage) Step {
 }
 
 // PlaceOf returns where an item stands on its work group's workflow, or nil if its
-// list has none. The caller can read the item.
-func (s *Service) PlaceOf(ctx context.Context, tenantID string, item workitems.Item) (*Place, error) {
+// list has none, as the caller sees it: an agent isn't offered skips only
+// people may make. The caller can read the item.
+func (s *Service) PlaceOf(ctx context.Context, c policy.Caller, item workitems.Item) (*Place, error) {
 	if item.WorkGroupID == "" {
 		return nil, nil
 	}
-	wf, err := workgroups.ReadWorkflow(ctx, s.pool, tenantID, item.WorkGroupID)
+	wf, err := workgroups.ReadWorkflow(ctx, s.pool, c.TenantID, item.WorkGroupID)
 	if err != nil || wf == nil {
 		return nil, err
 	}
-	return place(wf, item), nil
+	p := place(wf, item, people.IsAgentID(c.UserID))
+	if p.Stage == nil {
+		return p, nil
+	}
+	if p.Excluded, err = excluded(ctx, s.pool, c.TenantID, item.ID, p.Stage.NotHeldBy); err != nil {
+		return nil, err
+	}
+	if p.Stage.Approvals > 0 {
+		given, err := approved(ctx, s.pool, c.TenantID, item.ID, p.Stage.ID)
+		if err != nil {
+			return nil, err
+		}
+		p.Approvals = &Approvals{Needed: p.Stage.Approvals, Given: given}
+	}
+	return p, nil
+}
+
+// rowsQuerier is a pool or a transaction, for reads of several rows.
+type rowsQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// excluded returns who passed or approved one of the stages since the item
+// last started on its workflow: they don't hold a stage kept apart from those.
+func excluded(ctx context.Context, q rowsQuerier, tenantID, itemID string, stages []string) ([]string, error) {
+	if len(stages) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx,
+		`SELECT DISTINCT by_user_id FROM collab.handoffs
+		 WHERE tenant_id = $1 AND item_id = $2 AND result IN ('pass', 'approved') AND from_stage = ANY($3)
+		   AND seq > COALESCE((SELECT max(seq) FROM collab.handoffs WHERE tenant_id = $1 AND item_id = $2 AND result = 'started'), 0)
+		 ORDER BY by_user_id`, tenantID, itemID, stages)
+	if err != nil {
+		return nil, fmt.Errorf("read who did earlier stages: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read who did earlier stages: %w", err)
+	}
+	return found, nil
+}
+
+// approved returns who approved the item at its stage since it last reached
+// the stage, in the order they did.
+func approved(ctx context.Context, q rowsQuerier, tenantID, itemID, stage string) ([]string, error) {
+	rows, err := q.Query(ctx,
+		`SELECT by_user_id FROM collab.handoffs
+		 WHERE tenant_id = $1 AND item_id = $2 AND result = 'approved' AND from_stage = $3
+		   AND seq > COALESCE((SELECT max(seq) FROM collab.handoffs WHERE tenant_id = $1 AND item_id = $2 AND to_stage = $3), 0)
+		 GROUP BY by_user_id ORDER BY min(seq)`, tenantID, itemID, stage)
+	if err != nil {
+		return nil, fmt.Errorf("read approvals: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read approvals: %w", err)
+	}
+	if found == nil {
+		found = []string{}
+	}
+	return found, nil
 }
 
 // wayTo is a pass along a way, and the place of the stage it goes to.
 func wayTo(wf *workgroups.Workflow, way workgroups.Way) (Step, int) {
 	st, k, _ := wf.Stage(way.Stage)
 	step := stepTo(st)
-	step.When = way.When
+	step.When, step.If = way.When, way.If
 	return step, k
 }
 
@@ -139,7 +262,9 @@ func indexOf(wf *workgroups.Workflow, stageID string) int {
 	return i
 }
 
-func place(wf *workgroups.Workflow, item workitems.Item) *Place {
+// place is where an item stands. An agent caller isn't offered skips over a
+// stage only people may skip.
+func place(wf *workgroups.Workflow, item workitems.Item, agent bool) *Place {
 	p := &Place{Workflow: wf, Rounds: item.Rounds}
 	st, i, ok := wf.Stage(item.Stage)
 	if !ok || item.Closed() {
@@ -158,12 +283,13 @@ func place(wf *workgroups.Workflow, item workitems.Item) *Place {
 			step, _ := wayTo(wf, way)
 			p.Ways = append(p.Ways, step)
 		}
+		p.Checked = st.Checked()
 	}
 	// A pass may go over a stage the holder judges may be skipped, along single
 	// ways only: a stage that goes on to several needs its holder to choose.
 	var skips []string
 	if p.Pass != nil && !p.Pass.Done {
-		for _, j := 0, indexOf(wf, p.Pass.Stage); wf.Stages[j].SkipWhen != ""; {
+		for _, j := 0, indexOf(wf, p.Pass.Stage); wf.Stages[j].SkipWhen != "" && !(agent && wf.Stages[j].SkipBy == workgroups.SkipByPeople); {
 			next := wf.Ways(j)
 			if len(next) != 1 {
 				break
@@ -179,7 +305,7 @@ func place(wf *workgroups.Workflow, item workitems.Item) *Place {
 		back := stepTo(back)
 		p.Changes = &back
 		if item.Rounds >= wf.Rounds {
-			p.Changes = &Step{To: wf.Lead, Reason: "rounds"}
+			p.Changes = &Step{To: wf.Lead, Reason: ReasonRounds}
 		}
 	}
 	return p
@@ -205,12 +331,21 @@ func (s *Service) Advance(ctx context.Context, c policy.Caller, itemID, result, 
 	if !slices.Contains(item.Owners, c.UserID) {
 		return workitems.Item{}, policy.ErrForbidden
 	}
-	p, err := s.PlaceOf(ctx, c.TenantID, item)
+	p, err := s.PlaceOf(ctx, c, item)
 	if err != nil {
 		return workitems.Item{}, err
 	}
 	if p == nil || p.Stage == nil {
 		return workitems.Item{}, ErrNotOnWorkflow
+	}
+	agent := people.IsAgentID(c.UserID)
+	if agent && p.Stage.PeopleOnly {
+		return workitems.Item{}, ErrPeopleOnly
+	}
+	// An owner may have come in by a send, so the separation is checked here
+	// as well as at the move.
+	if slices.Contains(p.Excluded, c.UserID) {
+		return workitems.Item{}, ErrSeparation
 	}
 	clean, problems := p.Stage.Outputs.Check(output)
 	if result == ResultChanges {
@@ -223,14 +358,35 @@ func (s *Service) Advance(ctx context.Context, c policy.Caller, itemID, result, 
 	if len(problems) > 0 {
 		return workitems.Item{}, &OutputError{Fields: problems}
 	}
+	if result == ResultPass {
+		if failed := p.Stage.FailedPass(clean); len(failed) > 0 {
+			return workitems.Item{}, &GateError{Fields: failed}
+		}
+	}
 	m := move{from: p.Stage.ID, result: result, note: note, rounds: item.Rounds, output: clean, outputs: p.Stage.Outputs}
 	way := slices.IndexFunc(p.Ways, func(st Step) bool { return st.Stage == to })
 	switch {
+	case result == ResultPass && p.Checked:
+		picked, ok := p.Stage.Pick(clean, item.Priority)
+		if !ok {
+			return workitems.Item{}, ErrChooseWay
+		}
+		if to != "" && to != picked.Stage {
+			if way >= 0 {
+				return workitems.Item{}, ErrWayMismatch
+			}
+			return workitems.Item{}, ErrCantSkip
+		}
+		m.step, _ = wayTo(p.Workflow, picked)
 	case result == ResultPass && way >= 0:
 		m.step = p.Ways[way]
 	case to != "" && (p.Pass == nil || p.Pass.Done || to != p.Pass.Stage):
 		i := slices.IndexFunc(p.Skip, func(st Step) bool { return st.Stage == to })
 		if i < 0 {
+			// An agent asking for a skip only people may make is told why.
+			if agent && slices.ContainsFunc(place(p.Workflow, item, false).Skip, func(st Step) bool { return st.Stage == to }) {
+				return workitems.Item{}, ErrPeopleOnly
+			}
 			return workitems.Item{}, ErrCantSkip
 		}
 		if note == "" {
@@ -247,7 +403,60 @@ func (s *Service) Advance(ctx context.Context, c policy.Caller, itemID, result, 
 		m.step = *p.Changes
 		m.rounds++
 	}
+	if result == ResultPass && p.Approvals != nil {
+		if slices.Contains(p.Approvals.Given, c.UserID) {
+			return workitems.Item{}, ErrAlreadyApproved
+		}
+		if len(p.Approvals.Given)+1 < p.Approvals.Needed {
+			return s.approve(ctx, c, item, p, m)
+		}
+		m.approvers = append(slices.Clone(p.Approvals.Given), c.UserID)
+	}
 	return s.moveItem(ctx, c, item, p.Workflow, m)
+}
+
+// approve keeps one approval at a stage that needs several, short of the
+// last: a hand-off of result approved, the item staying where it is.
+func (s *Service) approve(ctx context.Context, c policy.Caller, item workitems.Item, p *Place, m move) (workitems.Item, error) {
+	var out workitems.Item
+	var handoff string
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		locked, err := workitems.LockRow(ctx, tx, c.TenantID, item.ID)
+		if err != nil {
+			return err
+		}
+		if locked.Version != item.Version {
+			return workitems.ErrVersionConflict
+		}
+		// Two approvers at once are kept apart by the item's lock and version.
+		m.step, m.kept, m.result = Step{}, ResultApproved, ""
+		handoff, err = recordHandoff(ctx, tx, c, item, p.Workflow, m)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE collab.work_items SET version = version + 1, updated_at = now() WHERE tenant_id = $1 AND id = $2",
+			c.TenantID, item.ID); err != nil {
+			return fmt.Errorf("approve: %w", err)
+		}
+		notify, err := activity.PeopleOn(ctx, tx, c.TenantID, item.ID)
+		if err != nil {
+			return err
+		}
+		detail := map[string]any{"stage": m.from, "handoff_id": handoff, "approvals": len(p.Approvals.Given) + 1, "needed": p.Approvals.Needed}
+		if m.note != "" {
+			detail["note"] = m.note
+		}
+		if err := activity.Record(ctx, tx, c, activity.Change{ItemID: item.ID, Kind: "workflow.approved", Detail: detail, Notify: notify}); err != nil {
+			return err
+		}
+		out, err = workitems.LockRow(ctx, tx, c.TenantID, item.ID)
+		return err
+	})
+	if err != nil {
+		return workitems.Item{}, err
+	}
+	logHandoff(ctx, c, item, handoff, m)
+	return out, nil
 }
 
 // PutAtStage starts an item at a stage of its work group's workflow, the first when
@@ -341,6 +550,9 @@ type move struct {
 	// output is what a pass handed on, checked against outputs, the stage's.
 	output  map[string]any
 	outputs *types.Outputs
+	// approvers are who approved, on the pass that completes a stage's
+	// approvals.
+	approvers []string
 }
 
 // handoffResult is the result a hand-off records for a move.
@@ -363,9 +575,11 @@ func (m move) handoffResult() string {
 // both land.
 func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.Item, wf *workgroups.Workflow, m move) (workitems.Item, error) {
 	var holders []string
+	target, _, _ := wf.Stage(m.step.Stage)
 	if m.step.Stage != "" {
 		for _, id := range append([]string{m.step.To}, m.step.Holders...) {
-			if id == "" {
+			// A people-only stage passes agents over, whatever was saved.
+			if id == "" || slices.Contains(holders, id) || (target.PeopleOnly && people.IsAgentID(id)) {
 				continue
 			}
 			holder, err := s.org.Member(ctx, c.TenantID, id)
@@ -390,16 +604,20 @@ func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.
 		if locked.Version != item.Version {
 			return workitems.ErrVersionConflict
 		}
+		var tos []string
 		if m.step.Stage != "" {
-			to, err := pickHolder(ctx, tx, c.TenantID, item, holders)
+			eligible, reason, err := s.holdersFor(ctx, tx, c, item, target, m, holders)
 			if err != nil {
 				return err
 			}
-			if to == "" {
-				m.step, m.rounds = Step{To: wf.Lead, Reason: "holder_gone"}, 0
+			if reason != "" {
+				m.step, m.rounds = Step{To: wf.Lead, Reason: reason}, 0
 			} else {
-				m.step.To = to
+				tos, m.step.To = eligible, eligible[0]
 			}
+		}
+		if len(tos) == 0 && m.step.To != "" {
+			tos = []string{m.step.To}
 		}
 		detail := map[string]any{"from_stage": m.from, "to_stage": m.step.Stage, "to": m.step.To, "round": m.rounds}
 		if len(m.step.Skips) > 0 {
@@ -407,6 +625,15 @@ func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.
 		}
 		if m.step.When != "" {
 			detail["when"] = m.step.When
+		}
+		if m.step.If != nil {
+			detail["if"] = m.step.If
+		}
+		if len(tos) > 1 {
+			detail["approvers_to"] = tos
+		}
+		if len(m.approvers) > 0 {
+			detail["approvers"] = m.approvers
 		}
 		if m.reason != "" {
 			detail["reason"] = m.reason
@@ -433,12 +660,12 @@ func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.
 			status = workitems.StatusDone
 			detail["done"] = true
 		} else {
-			offer, err := handTo(ctx, tx, c, locked, m.step.To, m.note)
+			offers, err := handTo(ctx, tx, c, locked, tos, m.note)
 			if err != nil {
 				return err
 			}
-			if offer != "" {
-				detail["offer_id"] = offer
+			if len(offers) > 0 {
+				detail["offer_id"] = offers[0]
 			}
 		}
 		if _, err := tx.Exec(ctx,
@@ -485,22 +712,62 @@ func logHandoff(ctx context.Context, c policy.Caller, item workitems.Item, hando
 		"by", c.UserID, "grant", c.GrantID, "for", m.step.To, "done", m.step.Done, "reason", reason, "outputs", strings.Join(outputs, ","))
 }
 
-// pickHolder picks who of a stage's holders gets the item. It must still be on
-// the work group; a person who is a plain member must have agreed to hold stages,
-// as only the reporting line gives work without asking; and an agent must
-// still take work from the work group, as its admin may have changed that since the
-// workflow was saved. Of those, the one that held it
-// before and handed it on, so is a collaborator now, or else the one with the
-// fewest open items on the work group, the first named on a tie. Owning it now
-// doesn't count: whoever makes an item doesn't keep every one. It returns empty
-// when none is left on the work group, as a holder taken off it since the workflow
-// was saved.
-func pickHolder(ctx context.Context, tx pgx.Tx, tenantID string, item workitems.Item, holders []string) (string, error) {
-	if len(holders) == 0 {
-		return "", nil
+// holdersFor returns who of a stage's holders get an item it moves to, in
+// the order pickHolders gives: the first alone, or each of them at a stage
+// that needs several approvals. With none to give it to, it returns why the
+// item goes to the lead instead: no holder left, the only ones did a stage
+// this one is kept apart from, or too few for the approvals.
+func (s *Service) holdersFor(ctx context.Context, tx pgx.Tx, c policy.Caller, item workitems.Item, target workgroups.Stage, m move, holders []string) ([]string, string, error) {
+	out, err := excluded(ctx, tx, c.TenantID, item.ID, target.NotHeldBy)
+	if err != nil {
+		return nil, "", err
 	}
-	var to string
-	err := tx.QueryRow(ctx,
+	// This move's own pass isn't recorded yet.
+	if m.result == ResultPass && slices.Contains(target.NotHeldBy, m.from) {
+		out = append(append(out, c.UserID), m.approvers...)
+	}
+	kept := slices.DeleteFunc(slices.Clone(holders), func(id string) bool { return slices.Contains(out, id) })
+	eligible, err := pickHolders(ctx, tx, c.TenantID, item, kept)
+	if err != nil {
+		return nil, "", err
+	}
+	if target.Approvals > 0 && len(eligible) >= target.Approvals {
+		return eligible, "", nil
+	}
+	if target.Approvals == 0 && len(eligible) > 0 {
+		return eligible[:1], "", nil
+	}
+	if len(kept) < len(holders) {
+		// Was anyone left to hold it but for the separation?
+		all, err := pickHolders(ctx, tx, c.TenantID, item, holders)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(all) > len(eligible) && (target.Approvals == 0 || len(all) >= target.Approvals) {
+			return nil, ReasonSeparation, nil
+		}
+	}
+	if target.Approvals > 0 {
+		return nil, ReasonTooFewApprovers, nil
+	}
+	return nil, ReasonHolderGone, nil
+}
+
+// pickHolders orders who of a stage's holders may get the item. Each must
+// still be on the work group; a person who is a plain member must have agreed
+// to hold stages, as only the reporting line gives work without asking; and
+// an agent must still take work from the work group, as its admin may have
+// changed that since the workflow was saved. First the ones that held it
+// before and handed it on, so are collaborators now, then by fewest open
+// items on the work group, then as named. Owning it now doesn't count:
+// whoever makes an item doesn't keep every one. It returns none when nobody
+// is left on the work group, as a holder taken off it since the workflow was
+// saved.
+func pickHolders(ctx context.Context, tx pgx.Tx, tenantID string, item workitems.Item, holders []string) ([]string, error) {
+	if len(holders) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx,
 		`SELECT h.id FROM unnest($4::text[]) WITH ORDINALITY h(id, n)
 		 WHERE EXISTS (SELECT 1 FROM collab.work_group_members m WHERE m.tenant_id = $1 AND m.work_group_id = $2 AND m.user_id = h.id
 		                AND (m.role = 'owner' OR m.holds_at IS NOT NULL OR h.id LIKE 'acc\_%'))
@@ -511,58 +778,63 @@ func pickHolder(ctx context.Context, tx pgx.Tx, tenantID string, item workitems.
 		    JOIN collab.work_items i ON i.tenant_id = o.tenant_id AND i.id = o.item_id
 		    WHERE o.tenant_id = $1 AND o.user_id = h.id AND i.work_group_id = $2 AND i.id <> $3
 		      AND i.status IN ('todo', 'doing') AND i.deleted_at IS NULL),
-		   h.n
-		 LIMIT 1`, tenantID, item.WorkGroupID, item.ID, holders).Scan(&to)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
+		   h.n`, tenantID, item.WorkGroupID, item.ID, holders)
 	if err != nil {
-		return "", fmt.Errorf("pick holder: %w", err)
+		return nil, fmt.Errorf("pick holder: %w", err)
 	}
-	return to, nil
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("pick holder: %w", err)
+	}
+	return found, nil
 }
 
-// handTo makes to the item's only owner: the owners before become
+// handTo makes tos the item's owners: one holder, or each approver at a
+// stage that needs several approvals. The owners before become
 // collaborators, so they're told about it but not woken, and pending offers
-// end. The move is recorded as an assignment from the caller, as a send is.
-// It returns that offer's ID, or empty if to already held it alone.
-func handTo(ctx context.Context, tx pgx.Tx, c policy.Caller, item workitems.Item, to, note string) (string, error) {
-	if len(item.Owners) == 1 && item.Owners[0] == to {
-		return "", nil
+// end. Each move is recorded as an assignment from the caller, as a send is.
+// It returns those offers' IDs, none for who already held it.
+func handTo(ctx context.Context, tx pgx.Tx, c policy.Caller, item workitems.Item, tos []string, note string) ([]string, error) {
+	if len(item.Owners) == len(tos) && !slices.ContainsFunc(tos, func(id string) bool { return !slices.Contains(item.Owners, id) }) {
+		return nil, nil
 	}
-	offer := ""
-	if !slices.Contains(item.Owners, to) {
-		offer = ids.New("ofr")
+	var offers []string
+	for _, to := range tos {
+		if slices.Contains(item.Owners, to) {
+			continue
+		}
+		offer := ids.New("ofr")
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO collab.offers (tenant_id, id, item_id, from_user_id, to_user_id, mode, note, state)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			c.TenantID, offer, item.ID, c.UserID, to, ModeTransfer, note, StateAssigned); err != nil {
-			return "", fmt.Errorf("record move: %w", err)
+			return nil, fmt.Errorf("record move: %w", err)
 		}
+		offers = append(offers, offer)
 	}
 	if err := workitems.WithdrawOffers(ctx, tx, c, item.ID, workitems.OfferScope{}, "workflow_moved"); err != nil {
-		return "", err
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO collab.work_item_collaborators (tenant_id, item_id, user_id, added_by)
-		 SELECT tenant_id, item_id, user_id, $3 FROM collab.work_item_owners WHERE tenant_id = $1 AND item_id = $2 AND user_id <> $4
-		 ON CONFLICT DO NOTHING`, c.TenantID, item.ID, c.UserID, to); err != nil {
-		return "", fmt.Errorf("keep holders as collaborators: %w", err)
+		 SELECT tenant_id, item_id, user_id, $3 FROM collab.work_item_owners WHERE tenant_id = $1 AND item_id = $2 AND NOT user_id = ANY($4)
+		 ON CONFLICT DO NOTHING`, c.TenantID, item.ID, c.UserID, tos); err != nil {
+		return nil, fmt.Errorf("keep holders as collaborators: %w", err)
 	}
-	if _, err := tx.Exec(ctx, "DELETE FROM collab.work_item_owners WHERE tenant_id = $1 AND item_id = $2 AND user_id <> $3",
-		c.TenantID, item.ID, to); err != nil {
-		return "", fmt.Errorf("remove holders: %w", err)
+	if _, err := tx.Exec(ctx, "DELETE FROM collab.work_item_owners WHERE tenant_id = $1 AND item_id = $2 AND NOT user_id = ANY($3)",
+		c.TenantID, item.ID, tos); err != nil {
+		return nil, fmt.Errorf("remove holders: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO collab.work_item_owners (tenant_id, item_id, user_id, added_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-		c.TenantID, item.ID, to, c.UserID); err != nil {
-		return "", fmt.Errorf("add holder: %w", err)
+		`INSERT INTO collab.work_item_owners (tenant_id, item_id, user_id, added_by) SELECT $1, $2, t, $4 FROM unnest($3::text[]) t ON CONFLICT DO NOTHING`,
+		c.TenantID, item.ID, tos, c.UserID); err != nil {
+		return nil, fmt.Errorf("add holder: %w", err)
 	}
-	if _, err := tx.Exec(ctx, "DELETE FROM collab.work_item_collaborators WHERE tenant_id = $1 AND item_id = $2 AND user_id = $3",
-		c.TenantID, item.ID, to); err != nil {
-		return "", fmt.Errorf("promote holder: %w", err)
+	if _, err := tx.Exec(ctx, "DELETE FROM collab.work_item_collaborators WHERE tenant_id = $1 AND item_id = $2 AND user_id = ANY($3)",
+		c.TenantID, item.ID, tos); err != nil {
+		return nil, fmt.Errorf("promote holder: %w", err)
 	}
-	return offer, nil
+	return offers, nil
 }
 
 // recordHandoff keeps a move as a hand-off, in the move's transaction, and
@@ -573,12 +845,16 @@ func recordHandoff(ctx context.Context, tx pgx.Tx, c policy.Caller, item workite
 	if output == nil {
 		output = map[string]any{}
 	}
+	approvers := m.approvers
+	if approvers == nil {
+		approvers = []string{}
+	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO collab.handoffs (tenant_id, id, item_id, work_group_id, workflow_version, from_stage, to_stage, result, round,
-		   by_user_id, to_user_id, note, output)
-		 VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), $8, $9, $10, NULLIF($11, ''), $12, $13)`,
+		   by_user_id, to_user_id, note, output, approvers)
+		 VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), $8, $9, $10, NULLIF($11, ''), $12, $13, $14)`,
 		c.TenantID, id, item.ID, item.WorkGroupID, wf.Version, m.from, m.step.Stage, m.handoffResult(), m.rounds,
-		c.UserID, m.step.To, m.note, output); err != nil {
+		c.UserID, m.step.To, m.note, output, approvers); err != nil {
 		return "", fmt.Errorf("record hand-off: %w", err)
 	}
 	return id, nil

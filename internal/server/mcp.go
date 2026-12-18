@@ -318,7 +318,7 @@ func (s *Server) tools() []tool {
 		},
 		{
 			name:        "work_send",
-			description: "For agent teammates only. Send one of your work items to a person or another agent: back to whoever sent it, onward, or to your manager when you can't finish it. A send is an offer they accept or decline. Explain why in the note.",
+			description: "For agent teammates only. Send one of your work items to a person or another agent: back to whoever sent it, onward, or to your manager when you can't finish it. A send is an offer they accept or decline. Explain why in the note. A work group's coordinator may also send an item of its workflow that it doesn't hold to the workflow's person to escalate to: the item leaves the workflow to them at once, using none of its budget.",
 			action:      policy.ActionSend,
 			agentOnly:   true,
 			schema: object([]string{"id", "to", "note"}, map[string]any{

@@ -49,6 +49,9 @@ const (
 	// an agent lead, after agents used the item's budget: it goes to the
 	// person to escalate to instead.
 	ReasonAutonomySpent = "autonomy_spent"
+	// ReasonCoordinator is the coordinator's own escalation: it sent an item
+	// of its workflow to the person to escalate to, with its note.
+	ReasonCoordinator = "coordinator"
 )
 
 // GateError means a pass doesn't meet its stage's pass_if. Fields names each
@@ -572,6 +575,35 @@ func (s *Service) Coordinate(ctx context.Context, c policy.Caller, itemID, stage
 		result = ResultStarted
 	}
 	return s.moveItem(ctx, c, item, wf, move{from: item.Stage, note: note, step: stepTo(st), kept: result, coordinator: true, prefer: holder})
+}
+
+// Escalate is the coordinator's send of an item of the workflow it leads to
+// the person to escalate to, which it may do without holding the item: the
+// item leaves the workflow to them as a lead hand-off with reason coordinator
+// and the coordinator's note. It spends none of the budget, so a coordinator
+// can always hand over. ok is false when the caller isn't the item's
+// coordinator or to isn't its escalate-to person: an ordinary send then.
+func (s *Service) Escalate(ctx context.Context, c policy.Caller, itemID, to, note string) (out workitems.Item, ok bool, err error) {
+	if !people.IsAgentID(c.UserID) || people.IsAgentID(to) {
+		return workitems.Item{}, false, nil
+	}
+	item, _, err := s.items.Read(ctx, c, itemID)
+	if err != nil || item.WorkGroupID == "" || item.State != "" {
+		return workitems.Item{}, false, err
+	}
+	wf, err := workgroups.ReadWorkflow(ctx, s.pool, c.TenantID, item.WorkGroupID)
+	if err != nil || wf == nil || !wf.Coordinated() || wf.Lead != c.UserID || wf.EscalateTo != to {
+		return workitems.Item{}, false, err
+	}
+	note = strings.TrimSpace(note)
+	if note == "" || utf8.RuneCountInString(note) > maxNote {
+		return workitems.Item{}, true, ErrInvalid
+	}
+	if item.Closed() {
+		return workitems.Item{}, true, ErrItemClosed
+	}
+	out, err = s.moveItem(ctx, c, item, wf, move{from: item.Stage, note: note, step: Step{To: to, Reason: ReasonCoordinator}})
+	return out, true, err
 }
 
 // escalationNote is the note on an item escalated with a spent budget, made

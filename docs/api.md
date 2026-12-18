@@ -241,7 +241,7 @@ A result's text is JSON inside one `<module_record>` tag, which marks it as data
 | `work_update` | `work:write`, teammates only | `id`, `version`, and fields to change | Edit fields or status |
 | `work_comment` | `work:write`, teammates only | `id`, `body`, `mentions?` | Comment, telling people on the item |
 | `work_link` | `work:write`, teammates only | `id`, `url`, `title?`, `kind?` | Add a link |
-| `work_send` | `work:send`, teammates only | `id`, `to`, `note`, `mode?` | Send an item |
+| `work_send` | `work:send`, teammates only | `id`, `to`, `note`, `mode?` | Send an item; a coordinator may send an item of its workflow it doesn't hold to the escalate-to person ([workflows.md](workflows.md#an-agent-as-lead)) |
 | `work_advance` | `work:send`, teammates only | `id`, `result`, `note`, `to?`, `output?` | Finish its workflow stage, giving the outputs the brief names on a pass |
 | `work_start` | `work:send`, the coordinator only | `id`, `stage?` | Start an item that isn't on the workflow, at a stage or the first |
 | `work_move` | `work:send`, the coordinator only | `id`, `stage`, `holder?`, `note` | Put an item at any stage, to `holder` when eligible |

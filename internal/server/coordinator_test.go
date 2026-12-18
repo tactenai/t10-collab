@@ -341,3 +341,30 @@ func TestQuestionsGoOnFromTheCoordinator(t *testing.T) {
 		t.Errorf("re-addressed a third time = %v", got)
 	}
 }
+
+func TestTheCoordinatorEscalatesWhatItDoesNotHold(t *testing.T) {
+	h := newHarness(t)
+	list, mcp := h.coordinated(5)
+	item := h.startItem(list, "Webhook retries")
+	h.runEnded("fir_1", item, "acc_lead", "failed", "error", "", time.Now().Add(-time.Minute))
+
+	// Only to the person to escalate to, and only by the coordinator.
+	failedWith(t, call(t, mcp, "teammate:acc_close", "work_send", map[string]any{"id": item, "to": "dan", "note": "Take it."}), "forbidden")
+	failedWith(t, call(t, mcp, "teammate:acc_test", "work_send", map[string]any{"id": item, "to": "carol", "note": "Take it."}), "forbidden")
+
+	if r := call(t, mcp, "teammate:acc_close", "work_send", map[string]any{"id": item, "to": "carol", "note": "The runner can't reach its model; please check its settings."}); r.failed {
+		t.Fatalf("escalate: %s", r.text)
+	}
+	h.wantStage("carol", item, "", "carol", 0)
+	var reason, note string
+	if err := h.pool.QueryRow(context.Background(),
+		"SELECT detail->>'reason', detail->>'note' FROM collab.events WHERE item_id = $1 AND kind = 'workflow.moved' ORDER BY seq DESC LIMIT 1", item).Scan(&reason, &note); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "coordinator" || !strings.Contains(note, "runner") {
+		t.Errorf("the move's reason %q, note %q", reason, note)
+	}
+	if used := h.autonomyUsed(item); used != 0 {
+		t.Errorf("escalating spent the budget: %d", used)
+	}
+}

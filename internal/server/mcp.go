@@ -358,6 +358,58 @@ func (s *Server) tools() []tool {
 			}),
 		},
 		{
+			name:        "work_start",
+			description: "Only for a work group's coordinator, the agent teammate its workflow names as lead; anyone else gets not_lead. Start an item that isn't on the workflow at a stage, the first when left out. It uses one unit of the item's autonomy budget; with none left it answers autonomy_spent: leave the item for the person to escalate to.",
+			action:      policy.ActionSend,
+			agentOnly:   true,
+			schema: object([]string{"id"}, map[string]any{
+				"id": text(id), "stage": text("A stage ID from work_workflow; the first when left out"),
+			}),
+			run: args(func(ctx context.Context, c policy.Caller, a struct {
+				ID    string `json:"id"`
+				Stage string `json:"stage"`
+			}) (any, error) {
+				return s.Offers.Coordinate(ctx, c, a.ID, a.Stage, "", "", true)
+			}),
+		},
+		{
+			name:        "work_move",
+			description: "Only for a work group's coordinator, the agent teammate its workflow names as lead; anyone else gets not_lead. Put an item at any stage of the workflow, to holder when it names an eligible holder of that stage, or else to the one collab picks, with a note saying why. Its rounds start over, and the stage's gates still hold. It uses one unit of the item's autonomy budget; with none left it answers autonomy_spent: leave the item for the person to escalate to.",
+			action:      policy.ActionSend,
+			agentOnly:   true,
+			schema: object([]string{"id", "stage", "note"}, map[string]any{
+				"id": text(id), "stage": text("A stage ID from work_workflow"),
+				"holder": text("One of the stage's holders, such as the other builder; collab picks when left out"),
+				"note":   text("Why: what went wrong, and what the holder should do now"),
+			}),
+			run: args(func(ctx context.Context, c policy.Caller, a struct {
+				ID     string `json:"id"`
+				Stage  string `json:"stage"`
+				Holder string `json:"holder"`
+				Note   string `json:"note"`
+			}) (any, error) {
+				return s.Offers.Coordinate(ctx, c, a.ID, a.Stage, a.Holder, a.Note, false)
+			}),
+		},
+		{
+			name:        "work_resume",
+			description: "Only for a work group's coordinator, the agent teammate its workflow names as lead; anyone else gets not_lead. Wake the agent holding an item whose run stalled, with no comment: its brief is as it was. It answers not_held when that agent no longer holds the item. It uses one unit of the item's autonomy budget; with none left it answers autonomy_spent.",
+			action:      policy.ActionSend,
+			agentOnly:   true,
+			schema: object([]string{"id", "agent"}, map[string]any{
+				"id": text(id), "agent": text("The agent account holding the item, from its stalled marks"),
+			}),
+			run: args(func(ctx context.Context, c policy.Caller, a struct {
+				ID    string `json:"id"`
+				Agent string `json:"agent"`
+			}) (any, error) {
+				if err := s.Items.Resume(ctx, c, a.ID, a.Agent); err != nil {
+					return nil, err
+				}
+				return map[string]any{"resumed": a.Agent}, nil
+			}),
+		},
+		{
 			name:        "work_transition",
 			description: "For agent teammates only. Move a module's typed item to another state, by a transition from work_workflow's moves. Give the note and payload the move asks for: reply is your result as text, links are https URLs with titles.",
 			action:      policy.ActionWrite,

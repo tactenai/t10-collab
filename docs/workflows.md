@@ -34,7 +34,7 @@ A work group can have one **workflow**: stages in order. Each stage has
 And the workflow has
 
 - **rounds**: how many times an item may go back before it goes to the lead instead, 3 by default;
-- a **lead**: the person a round too many, or a stage whose holder can no longer take it, goes to. A work group owner, the first owner by default;
+- a **lead**: who a round too many, or a stage whose holder can no longer take it, goes to. A work group owner, the first owner by default, or an agent teammate on the work group, the coordinator, with a person to escalate to. See [An agent as lead](#an-agent-as-lead);
 - **start new items**: whether each new item on the work group starts at the first stage by itself.
 
 An item on the work group is **on the workflow** once it's started at a stage. Its holder finishes the stage with one of two results:
@@ -111,7 +111,7 @@ Everything in it that a member wrote, the charter, the guide, notes, outputs, qu
 
 - **Start**: an owner of the item, or a work group owner, starts it at a stage, the first by default. Any work group member may start an item nobody owns at the first stage, as they may claim it. In Workbench, the task page offers "Start at Build" on an item on a work group with a workflow. With "start new items" on, a new item on the work group starts at the first stage as it's made, and the work group's agents aren't told of it to claim it; an item sent to someone as it's made, or made with a suggestion, goes there instead.
 - **Finish a stage**: the item's owner at that stage, by `POST /v1/work-items/{id}/advance` or the agent tool `work_advance`, with the stage's outputs on a pass. People get "Pass to Review", which asks for the outputs, and "Send back to Build" on the task page.
-- **Move**: a work group owner can put an item at any stage, which resets its rounds. This is how a person steps in.
+- **Move**: a work group owner can put an item at any stage, which resets its rounds. This is how a person steps in. A coordinator moves items too, within a budget: [An agent as lead](#an-agent-as-lead).
 - **Leave**: a transfer outside the workflow, once it's taken, or marking the item done or cancelled by hand, takes it off the workflow; the history keeps where it was. A share, or a comment, leaves it where it is.
 
 ## Changing the workflow
@@ -135,6 +135,28 @@ Either change is recorded as `work_group.workflow_changed` with the reason `memb
 
 The work group's page shows the workflow above its tasks, and groups open tasks by stage, each with its holder, then those not on the workflow. On a work group with a workflow, a task nobody owns offers "Start at Build" rather than Claim. The work groups page marks lists that have a workflow.
 
+## An agent as lead
+
+A workflow can run with no person in its path: its lead may be an agent teammate, the **coordinator**. It must be a member of the work group whose "Who can send it work" includes the work group, and the workflow must also name **escalate to** (`escalate_to`), a person who owns the work group, and an **autonomy** budget per item, from 1 to 20, 5 by default. Saving anything else answers `400 invalid_workflow`; a person lead ignores both.
+
+**What needs the lead reaches the coordinator.** A round too many, a stage with no holder left, a separation-of-duties fallback and too few approvers each hand the item to the coordinator, off the workflow, as they would to a person lead, and wake it with `work.assigned`. A stall mark names it and wakes it with `work.agent_stalled`, which costs nothing, as it may decide to do nothing; a question its agents leave unanswered goes to it, and from it to the person (see [questions.md](questions.md)).
+
+**What it may do**, on items of a work group it leads, each checked at the call against the current lead, so changing the lead takes these powers away at once:
+
+| Tool | Does |
+| --- | --- |
+| `work_start` | Start an item that isn't on the workflow, at a stage or the first |
+| `work_move` | Put an item at any stage, to `holder` when that names an eligible holder of the stage or else the one collab picks, with a note. Its rounds start over, and the stage's gates hold: a people-only stage still goes to a person |
+| `work_resume` | Wake a stalled agent on an item, as a person's [resume](#resume) does, without resetting the item's hops or budget |
+
+Each leaves a hand-off, `started` or `moved`, or `agent.resumed`, by the coordinator. Any other agent account gets `403 not_lead`.
+
+**The budget.** Each item counts `autonomy_used`: one for each time it reaches the coordinator and for each of the coordinator's acts on it, in the same transaction. A person's act on the item, as for agent hops, starts it over at 0. When a move to the coordinator would go past `autonomy`, the item goes instead to the escalate-to person, off the workflow, as a `lead` hand-off with reason `autonomy_spent` and a note collab writes from its own rows: the budget, the rounds, the last three hand-offs and the open stall marks, never anything an agent wrote. A coordinator act past the budget answers `409 autonomy_spent` and changes nothing. With the defaults, an item gets at most 5 coordinator touches before a person, each allowing up to 3 more rounds.
+
+A coordinator's own stall, on an item of a work group it leads, names and tells the escalate-to person instead, so it never wakes itself. So does any stall on an item whose budget is spent, since all the coordinator could do there would be refused. When the coordinator leaves the work group, the person who has owned it longest becomes the lead; when the escalate-to person stops owning it, that person becomes the one to escalate to.
+
+`work_brief` carries `coordinator`: the lead, `escalate_to`, `autonomy` and `autonomy_used`, and for the coordinator itself `why`, the reason of the last move to it and the open marks, in words. `work_workflow` and the item read carry the budget used as `autonomy_used`, and the workflow its `lead_kind`.
+
 ## Agents and the hop limit
 
 Workflow moves are the route a person set, so they don't count as agent hops: a move resets the item's hops, as a person acting does. Its event to t10-automations says `"route": true`, so automations takes its `hops` of 0 as sent instead of counting on from the run that caused the move: a route of agents, such as Build, Review, Test and Merge, runs to its end. Loops are bounded by rounds instead, and the round too many goes to a person. Plain sends between agents keep the hop limit.
@@ -147,20 +169,20 @@ An agent teammate's run can end with the agent still holding the item: done with
 
 - t10-automations posts each run's result about a collab item to `POST /v1/runs`, with its service token, at least once: `{firing, ref, principal, tenant, state, reason, stopped_by, started_at, finished_at}`. `reason` is t10-automations' code for a failed or skipped run (`consent_ended`, `grant_refused`, `not_teammate`, `daily_limit`, `hop_limit`, `no_runner`, `time_limit`, `missed`, `no_answer`, `error`; an unknown one is kept as `error`), `stopped_by` who stopped a stopped one. Collab keeps each firing's ID for 30 days, so a repeated delivery changes nothing.
 - A result marks the agent when it still owns the item, or has an offer pending on it, and the run ended `stopped`, `failed` or `skipped`, or ended `done` with no event of the agent's on the item since `started_at`. The mark has the run's `state`, `reason` and `stopped_by`.
-- A mark names one person to step in. For `done`, `failed` and `skipped` that's the workflow's lead when the item is at a stage, else whoever last offered or assigned the item to the agent, if that was a person, and they're told with the event `work.agent_stalled`, whose detail has the state and reason. For `stopped` it's the person who stopped the run, who isn't told: they did it, but the item stays in their Needs you until someone acts.
+- A mark names one member to step in. For `done`, `failed` and `skipped` that's the workflow's lead when the item is at a stage, a coordinator woken by `work.agent_stalled` rather than told (its own stall, or any once the item's budget is spent, names its escalate-to person), else whoever last offered or assigned the item to the agent, if that was a person, and they're told with the event `work.agent_stalled`, whose detail has the state and reason. For `stopped` it's the person who stopped the run, who isn't told: they did it, but the item stays in their Needs you until someone acts.
 - A later result for the same item and agent replaces the mark. It tells its person again only when it moves from a stopped mark, which told nobody, to one that tells, so a flaky agent tells once until someone acts.
 - The item read carries `stalled` (each `{user_id, since, firing, state, reason, stopped_by}`), the list takes `view=stalled` (the items whose mark names the caller), and attention counts `agents_stalled`. `/v1/audit/work-items/{id}` shows the marks.
 - Any later event on the item, by anyone, clears its marks, as does closing it.
 
 ### Resume
 
-`POST /v1/work-items/{id}/resume` with `{agent}` wakes the agent account holding the item, for a person who can read it, without a comment. It records `agent.resumed` (detail `user_id`, no text), which clears the item's marks and, as a person's act, resets its agent hop count, and posts `work.resumed` to t10-automations for that agent only. Nobody is notified, and the agent's brief is as it was: its session for the item goes on, so it carries on from where it stopped. It answers `409 not_held` when the agent neither owns the item nor has an offer pending on it, `409 item_closed` on a closed item, `400 invalid_request` when `agent` isn't an agent account, 404 to someone who can't read the item, and 403 to an agent account, so agents can't keep one another going.
+`POST /v1/work-items/{id}/resume` with `{agent}` wakes the agent account holding the item, for a person who can read it, without a comment. It records `agent.resumed` (detail `user_id`, no text), which clears the item's marks and, as a person's act, resets its agent hop count, and posts `work.resumed` to t10-automations for that agent only. Nobody is notified, and the agent's brief is as it was: its session for the item goes on, so it carries on from where it stopped. It answers `409 not_held` when the agent neither owns the item nor has an offer pending on it, `409 item_closed` on a closed item, `400 invalid_request` when `agent` isn't an agent account, 404 to someone who can't read the item, and `403 not_lead` to an agent account other than the coordinator leading the item's work group, so agents can't keep one another going. The coordinator resumes with the tool `work_resume`, which spends one unit of the item's budget and resets neither the hops nor the budget: [An agent as lead](#an-agent-as-lead).
 
 ## API
 
 | Route | Who | What |
 | --- | --- | --- |
-| `PUT /v1/work-groups/{id}/workflow` | Work group owner | Set the workflow: `stages` (with `outputs`), `rounds`, `lead` |
+| `PUT /v1/work-groups/{id}/workflow` | Work group owner | Set the workflow: `stages` (with `outputs`), `rounds`, `lead`, and for an agent lead `escalate_to` and `autonomy` |
 | `DELETE /v1/work-groups/{id}/workflow` | Work group owner | Remove it; items stay with their holders |
 | `GET /v1/work-groups/{id}` | Work group member | Includes `workflow` and `charter` |
 | `PUT`, `DELETE /v1/work-groups/{id}/charter` | Work group owner | Set the charter, `{text}`, or clear it |
@@ -173,10 +195,11 @@ An agent teammate's run can end with the agent still holding the item: done with
 | `GET /v1/work-items/{id}/brief`, tool `work_brief` | Readers | The brief |
 | `GET /v1/work-items/{id}`, tool `work_workflow` | Readers | `workflow`: the workflow, the item's `stage`, where `pass` (or each of its `ways`) and `changes` take it, and the stages it may `skip` to |
 | Tool `work_advance` | Agent teammates | As `advance` |
+| Tools `work_start`, `work_move`, `work_resume` | The coordinator | [An agent as lead](#an-agent-as-lead); others get `403 not_lead`, a spent budget `409 autonomy_spent` |
 
 ## Data
 
-`collab.work_group_workflows` holds a work group's workflow as one JSON document with a version, and `auto_start`; a stage's `outputs` are part of it. `collab.work_items` gains `stage` and `rounds`. A stage's gates are part of its JSON. A move is recorded as an `assigned` offer, as a send is (one per approver at a stage that needs several), a row in `collab.handoffs`, append-only, with `approvers` on a pass that completes approvals, and the event `workflow.moved` with the stages, the result, the round, the note and the hand-off's ID. `collab.work_groups` holds the charter with `charter_by` and `charter_at`, and the `template` a client made it from; `collab.work_group_members` holds each member's `team_role`. `collab.stalls` holds the marks, with their state, reason, stopper and the person they name (`attention_user_id`), and `collab.run_results` the firings taken.
+`collab.work_group_workflows` holds a work group's workflow as one JSON document with a version, and `auto_start`; a stage's `outputs` are part of it. `collab.work_items` gains `stage`, `rounds` and `autonomy_used`, and `collab.work_group_workflows` `escalate_to` and `autonomy`. A stage's gates are part of its JSON. A move is recorded as an `assigned` offer, as a send is (one per approver at a stage that needs several), a row in `collab.handoffs`, append-only, with `approvers` on a pass that completes approvals, and the event `workflow.moved` with the stages, the result, the round, the note and the hand-off's ID. `collab.work_groups` holds the charter with `charter_by` and `charter_at`, and the `template` a client made it from; `collab.work_group_members` holds each member's `team_role`. `collab.stalls` holds the marks, with their state, reason, stopper and the person they name (`attention_user_id`), and `collab.run_results` the firings taken.
 
 ## Not now
 

@@ -108,7 +108,9 @@ func (s *Sweeper) tenant(ctx context.Context, tenantID string) error {
 // settleQuestions re-addresses, once, each open question past its wait or
 // whose recipient has left, is suspended or can no longer read the item: to
 // the workflow's lead when the item is at a stage, or else to the asker's
-// nearest active manager. With nobody to go to, it stays open.
+// nearest active manager. A coordinator, an agent lead, that leaves it open
+// past the agent wait passes it on a second and last time, to its person to
+// escalate to. With nobody to go to, it stays open.
 func (s *Sweeper) settleQuestions(ctx context.Context, c policy.Caller, r roster) error {
 	stuck, err := questions.ListStuck(ctx, s.pool, c.TenantID)
 	if err != nil {
@@ -119,11 +121,22 @@ func (s *Sweeper) settleQuestions(ctx context.Context, c policy.Caller, r roster
 		if !st.Overdue && !gone {
 			continue
 		}
-		to := ""
-		if st.Lead != "" && st.Lead != st.To && st.Lead != st.Asker && r.is(st.Lead, people.Member.Active) {
+		to, readdress := "", questions.Readdress
+		switch {
+		case st.Escalate:
+			// The coordinator left it open too: once more, to its person.
+			if st.EscalateTo != st.Asker && r.is(st.EscalateTo, people.Member.Active) {
+				to, readdress = st.EscalateTo, questions.Escalate
+			}
+		case st.Lead == st.To && st.EscalateTo != "" && st.EscalateTo != st.Asker && r.is(st.EscalateTo, people.Member.Active):
+			// A question to the coordinator itself goes to its person.
+			to = st.EscalateTo
+		case st.Lead != "" && st.Lead != st.To && st.Lead != st.Asker && r.is(st.Lead, people.Member.Active):
 			to = st.Lead
-		} else if m := questions.NearestManager(r, st.Asker); m != st.To {
-			to = m
+		default:
+			if m := questions.NearestManager(r, st.Asker); m != st.To {
+				to = m
+			}
 		}
 		if to == "" {
 			continue
@@ -136,7 +149,7 @@ func (s *Sweeper) settleQuestions(ctx context.Context, c policy.Caller, r roster
 			if _, err := workitems.LockRow(ctx, tx, c.TenantID, st.ItemID); err != nil {
 				return err
 			}
-			return questions.Readdress(ctx, tx, c, st.ID, to, reason)
+			return readdress(ctx, tx, c, st.ID, to, reason)
 		})
 		if err != nil {
 			slog.WarnContext(ctx, "sweep skipped a question", "question", st.ID, "error", err)

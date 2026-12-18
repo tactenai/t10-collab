@@ -73,6 +73,14 @@ func Record(ctx context.Context, tx pgx.Tx, c policy.Caller, ch Change) error {
 			return err
 		}
 	}
+	// A person acting on an item starts its coordinator's budget over, as it
+	// starts the agent hops over (AgentHops): the same acts count for both.
+	if ch.ItemID != "" && !people.IsAgentID(c.UserID) && c.UserID != policy.System && !strings.HasPrefix(ch.Kind, "question.") {
+		if _, err := tx.Exec(ctx, "UPDATE collab.work_items SET autonomy_used = 0 WHERE tenant_id = $1 AND id = $2 AND autonomy_used <> 0",
+			c.TenantID, ch.ItemID); err != nil {
+			return fmt.Errorf("reset autonomy: %w", err)
+		}
+	}
 	notify := slices.Clone(ch.Notify)
 	slices.Sort(notify)
 	hops := -1
@@ -146,6 +154,8 @@ var AgentEvents = map[string]string{
 	"question.asked":       "work.asked",
 	"question.readdressed": "work.asked",
 	"question.answered":    "work.answered",
+	// A stall wakes the coordinator it names (docs/workflows.md).
+	AgentStalled: AgentStalled,
 }
 
 // directEvents are the changes that wake only one agent account, named by
@@ -155,6 +165,7 @@ var directEvents = map[string]string{
 	"question.asked":       "to",
 	"question.readdressed": "to",
 	"question.answered":    "asker",
+	AgentStalled:           "attention_user_id",
 }
 
 // mentioned says whether a comment's detail mentions userID.

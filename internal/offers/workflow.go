@@ -45,6 +45,10 @@ const (
 	ReasonHolderGone      = "holder_gone"
 	ReasonSeparation      = "separation_of_duties"
 	ReasonTooFewApprovers = "too_few_approvers"
+	// ReasonAutonomySpent is a move that would have gone to the coordinator,
+	// an agent lead, after agents used the item's budget: it goes to the
+	// person to escalate to instead.
+	ReasonAutonomySpent = "autonomy_spent"
 )
 
 // GateError means a pass doesn't meet its stage's pass_if. Fields names each
@@ -158,6 +162,9 @@ type Place struct {
 	// Approvals is how many approvals the stage needs and who gave them since
 	// the item reached it, at a stage that needs several.
 	Approvals *Approvals `json:"approvals,omitempty"`
+	// AutonomyUsed is what agents used of the coordinator's budget for the
+	// item, on a workflow an agent leads.
+	AutonomyUsed int `json:"autonomy_used,omitempty"`
 }
 
 // Approvals are where a stage that needs several approvals stands.
@@ -186,6 +193,9 @@ func (s *Service) PlaceOf(ctx context.Context, c policy.Caller, item workitems.I
 		return nil, err
 	}
 	p := place(wf, item, people.IsAgentID(c.UserID))
+	if wf.Coordinated() {
+		p.AutonomyUsed = item.AutonomyUsed
+	}
 	if p.Stage == nil {
 		return p, nil
 	}
@@ -513,6 +523,105 @@ func (s *Service) PutAtStage(ctx context.Context, c policy.Caller, itemID, stage
 	return s.moveItem(ctx, c, item, wf, move{from: item.Stage, note: note, step: stepTo(st), kept: result})
 }
 
+// Coordinate is the coordinator's start (work_start) or move (work_move) of an
+// item on a work group whose workflow it leads, to any stage, with holder, when
+// given, as the stage's holder if eligible. It is a move as an owner's is: the
+// rounds start over, and the target stage's gates hold. It spends one unit of
+// the item's budget, or answers workitems.ErrAutonomySpent and changes
+// nothing; an agent that doesn't lead the work group gets workitems.ErrNotLead.
+func (s *Service) Coordinate(ctx context.Context, c policy.Caller, itemID, stageID, holder, note string, start bool) (workitems.Item, error) {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > maxNote || (!start && (note == "" || stageID == "")) {
+		return workitems.Item{}, ErrInvalid
+	}
+	item, _, err := s.items.Read(ctx, c, itemID)
+	if err != nil {
+		return workitems.Item{}, err
+	}
+	if item.Closed() {
+		return workitems.Item{}, ErrItemClosed
+	}
+	if item.WorkGroupID == "" {
+		return workitems.Item{}, ErrNotOnWorkflow
+	}
+	if item.State != "" {
+		return workitems.Item{}, ErrTypedNotOnWorkflow
+	}
+	wf, err := workgroups.ReadWorkflow(ctx, s.pool, c.TenantID, item.WorkGroupID)
+	if err != nil {
+		return workitems.Item{}, err
+	}
+	if wf == nil {
+		return workitems.Item{}, ErrNotOnWorkflow
+	}
+	if wf.Lead != c.UserID || !wf.Coordinated() {
+		return workitems.Item{}, workitems.ErrNotLead
+	}
+	if start && item.Stage != "" {
+		return workitems.Item{}, ErrInvalid
+	}
+	if stageID == "" {
+		stageID = wf.Stages[0].ID
+	}
+	st, _, ok := wf.Stage(stageID)
+	if !ok || (holder != "" && !slices.Contains(st.Holders, holder)) {
+		return workitems.Item{}, ErrInvalid
+	}
+	result := ResultMoved
+	if start {
+		result = ResultStarted
+	}
+	return s.moveItem(ctx, c, item, wf, move{from: item.Stage, note: note, step: stepTo(st), kept: result, coordinator: true, prefer: holder})
+}
+
+// escalationNote is the note on an item escalated with a spent budget, made
+// from collab's own rows, never from anything an agent wrote: the budget, the
+// rounds, the last three hand-offs and the open stall marks.
+func escalationNote(ctx context.Context, tx pgx.Tx, tenantID string, item workitems.Item, wf *workgroups.Workflow, used int) (string, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Agents acted on this task %d times since a person last did, the coordinator's budget of %d.", used, wf.Autonomy)
+	fmt.Fprintf(&b, " Rounds back: %d.", item.Rounds)
+	rows, err := tx.Query(ctx,
+		`SELECT COALESCE(from_stage, ''), result FROM collab.handoffs WHERE tenant_id = $1 AND item_id = $2 ORDER BY created_at DESC, id DESC LIMIT 3`,
+		tenantID, item.ID)
+	if err != nil {
+		return "", fmt.Errorf("read hand-offs: %w", err)
+	}
+	type handoff struct{ Stage, Result string }
+	last, err := pgx.CollectRows(rows, pgx.RowToStructByPos[handoff])
+	if err != nil {
+		return "", fmt.Errorf("read hand-offs: %w", err)
+	}
+	if len(last) > 0 {
+		parts := make([]string, 0, len(last))
+		for _, h := range last {
+			name := "start"
+			if st, _, ok := wf.Stage(h.Stage); ok {
+				name = st.Name
+			}
+			parts = append(parts, name+" "+h.Result)
+		}
+		fmt.Fprintf(&b, " Last hand-offs, newest first: %s.", strings.Join(parts, ", "))
+	}
+	rows, err = tx.Query(ctx, `SELECT state, reason FROM collab.stalls WHERE tenant_id = $1 AND item_id = $2 ORDER BY since`, tenantID, item.ID)
+	if err != nil {
+		return "", fmt.Errorf("read stalls: %w", err)
+	}
+	type mark struct{ State, Reason string }
+	marks, err := pgx.CollectRows(rows, pgx.RowToStructByPos[mark])
+	if err != nil {
+		return "", fmt.Errorf("read stalls: %w", err)
+	}
+	for _, mk := range marks {
+		if mk.Reason != "" {
+			fmt.Fprintf(&b, " An agent's run %s (%s).", mk.State, mk.Reason)
+		} else {
+			fmt.Fprintf(&b, " An agent's run %s.", mk.State)
+		}
+	}
+	return b.String(), nil
+}
+
 // StartNew starts a new item at the first stage when its work group's workflow
 // starts each new item. The work group's owner chose that, so it needs no right of
 // the caller's beyond creating the item; an item already moved is left as is.
@@ -553,6 +662,10 @@ type move struct {
 	// approvers are who approved, on the pass that completes a stage's
 	// approvals.
 	approvers []string
+	// coordinator marks the coordinator's own start or move, which spends one
+	// unit of the item's budget; prefer is the holder it named.
+	coordinator bool
+	prefer      string
 }
 
 // handoffResult is the result a hand-off records for a move.
@@ -604,6 +717,18 @@ func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.
 		if locked.Version != item.Version {
 			return workitems.ErrVersionConflict
 		}
+		// What agents have used of the item's budget: none once a person acts,
+		// as this move's own event will record.
+		used := locked.AutonomyUsed
+		if !people.IsAgentID(c.UserID) && c.UserID != policy.System {
+			used = 0
+		}
+		if m.coordinator {
+			if err := workitems.SpendAutonomy(ctx, tx, c, locked); err != nil {
+				return err
+			}
+			used++
+		}
 		var tos []string
 		if m.step.Stage != "" {
 			eligible, reason, err := s.holdersFor(ctx, tx, c, item, target, m, holders)
@@ -614,6 +739,20 @@ func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.
 				m.step, m.rounds = Step{To: wf.Lead, Reason: reason}, 0
 			} else {
 				tos, m.step.To = eligible, eligible[0]
+			}
+		}
+		// A move to the coordinator spends a unit of the budget, or, with
+		// none left, goes to the person to escalate to, with the facts.
+		if wf.Coordinated() && m.step.Reason != "" && m.step.To == wf.Lead {
+			if used+1 > wf.Autonomy && wf.EscalateTo != "" {
+				note, err := escalationNote(ctx, tx, c.TenantID, locked, wf, used)
+				if err != nil {
+					return err
+				}
+				m.step, m.note = Step{To: wf.EscalateTo, Reason: ReasonAutonomySpent}, note
+				tos = nil
+			} else {
+				used++
 			}
 		}
 		if len(tos) == 0 && m.step.To != "" {
@@ -685,6 +824,12 @@ func (s *Service) moveItem(ctx context.Context, c policy.Caller, item workitems.
 		if err := activity.Record(ctx, tx, c, activity.Change{ItemID: item.ID, Kind: "workflow.moved", Detail: detail, Notify: notify}); err != nil {
 			return err
 		}
+		if wf.Coordinated() {
+			if _, err := tx.Exec(ctx, "UPDATE collab.work_items SET autonomy_used = $3 WHERE tenant_id = $1 AND id = $2",
+				c.TenantID, item.ID, used); err != nil {
+				return fmt.Errorf("count autonomy: %w", err)
+			}
+		}
 		out, err = workitems.LockRow(ctx, tx, c.TenantID, item.ID)
 		return err
 	})
@@ -735,6 +880,9 @@ func (s *Service) holdersFor(ctx context.Context, tx pgx.Tx, c policy.Caller, it
 		return eligible, "", nil
 	}
 	if target.Approvals == 0 && len(eligible) > 0 {
+		if m.prefer != "" && slices.Contains(eligible, m.prefer) {
+			return []string{m.prefer}, "", nil
+		}
 		return eligible[:1], "", nil
 	}
 	if len(kept) < len(holders) {

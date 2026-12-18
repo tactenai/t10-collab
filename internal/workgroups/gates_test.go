@@ -152,3 +152,25 @@ func TestFailedPassNamesTheFields(t *testing.T) {
 		t.Errorf("a missing value should fail pass_if, got %v", got)
 	}
 }
+
+func TestCleanChecksAnAgentLead(t *testing.T) {
+	route := func() []Stage { return []Stage{{Name: "Build", Holders: []string{"acc_build"}}} }
+	for name, in := range map[string]WorkflowInput{
+		"no one to escalate to":   {Stages: route(), Lead: "acc_coord"},
+		"an agent to escalate to": {Stages: route(), Lead: "acc_coord", EscalateTo: "acc_build"},
+		"too much autonomy":       {Stages: route(), Lead: "acc_coord", EscalateTo: "raj", Autonomy: 21},
+		"no autonomy":             {Stages: route(), Lead: "acc_coord", EscalateTo: "raj", Autonomy: -1},
+	} {
+		if err := in.clean("raj"); !errors.Is(err, ErrBadLead) {
+			t.Errorf("%s: err = %v, want ErrBadLead", name, err)
+		}
+	}
+	in := WorkflowInput{Stages: route(), Lead: "acc_coord", EscalateTo: "raj"}
+	if err := in.clean("raj"); err != nil || in.Autonomy != 5 {
+		t.Errorf("default autonomy: %v %d", err, in.Autonomy)
+	}
+	person := WorkflowInput{Stages: route(), Lead: "raj", EscalateTo: "mei", Autonomy: 9}
+	if err := person.clean("raj"); err != nil || person.EscalateTo != "" || person.Autonomy != 5 {
+		t.Errorf("a person lead keeps %q %d: %v", person.EscalateTo, person.Autonomy, err)
+	}
+}

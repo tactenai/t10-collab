@@ -2,14 +2,21 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/tactenai/t10-modkit/people"
 
 	"t10-collab/internal/offers"
 	"t10-collab/internal/policy"
 	"t10-collab/internal/questions"
+	"t10-collab/internal/stalls"
 	"t10-collab/internal/types"
 	"t10-collab/internal/workgroups"
 	"t10-collab/internal/workitems"
@@ -65,6 +72,9 @@ type Brief struct {
 	Handoff *briefHandoff `json:"handoff,omitempty"`
 	// Offer is the offer that brought an item off a workflow to the caller.
 	Offer *briefOffer `json:"offer,omitempty"`
+	// Coordinator is the agent leading the item's work group's workflow, with
+	// its budget for the item: see docs/workflows.md, "An agent as lead".
+	Coordinator *briefCoordinator `json:"coordinator,omitempty"`
 	// Earlier is each earlier stage's latest output, oldest first.
 	Earlier []briefHandoff `json:"earlier"`
 	// Questions are the open ones the caller asked or is asked, and its own
@@ -90,6 +100,25 @@ type briefItem struct {
 	Version int        `json:"version"`
 }
 
+type briefCoordinator struct {
+	Lead         string `json:"lead"`
+	EscalateTo   string `json:"escalate_to"`
+	Autonomy     int    `json:"autonomy"`
+	AutonomyUsed int    `json:"autonomy_used"`
+	// Why is, for the coordinator itself, why the item needs it: Reason, of
+	// the last move to it (rounds, holder_gone, separation_of_duties or
+	// too_few_approvers), and the open stall marks.
+	Why *briefWhy `json:"why,omitempty"`
+}
+
+type briefWhy struct {
+	Reason  string         `json:"reason,omitempty"`
+	Rounds  int            `json:"rounds,omitempty"`
+	Stalled []stalls.Stall `json:"stalled"`
+	// Says is Reason and the marks in words.
+	Says string `json:"says"`
+}
+
 type briefWorkGroup struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -113,6 +142,7 @@ type briefStage struct {
 	// MaxRounds is how often the item may go back before it goes to Lead.
 	MaxRounds int    `json:"max_rounds"`
 	Lead      string `json:"lead"`
+	LeadKind  string `json:"lead_kind"`
 	// The stage's gates, as collab checks them at each move.
 	Gates briefGates `json:"gates"`
 }
@@ -251,7 +281,7 @@ func (s *Server) brief(ctx context.Context, c policy.Caller, id string) (Brief, 
 		st := place.Stage
 		b.Stage = &briefStage{
 			ID: st.ID, Name: st.Name, Guide: words(st.Guide, wf.UpdatedBy), SkipWhen: st.SkipWhen, Outputs: st.Outputs,
-			Pass: place.Pass, Ways: place.Ways, Changes: place.Changes, Skip: place.Skip, Rounds: place.Rounds, MaxRounds: wf.Rounds, Lead: wf.Lead,
+			Pass: place.Pass, Ways: place.Ways, Changes: place.Changes, Skip: place.Skip, Rounds: place.Rounds, MaxRounds: wf.Rounds, Lead: wf.Lead, LeadKind: wf.LeadKind,
 			Gates: briefGates{
 				PeopleOnly: st.PeopleOnly, Excluded: place.Excluded, Approvals: place.Approvals, PassIf: st.PassIf,
 				Checked: place.Checked, SkipBy: st.SkipBy,
@@ -275,6 +305,16 @@ func (s *Server) brief(ctx context.Context, c policy.Caller, id string) (Brief, 
 				ID: offer.ID, From: offer.FromUserID, FromKind: authorKind(offer.FromUserID), Mode: offer.Mode, State: offer.State,
 				Note: offer.Note, At: offer.CreatedAt,
 			}
+		}
+	}
+	if wf != nil && wf.Coordinated() {
+		b.Coordinator = &briefCoordinator{Lead: wf.Lead, EscalateTo: wf.EscalateTo, Autonomy: wf.Autonomy, AutonomyUsed: item.AutonomyUsed}
+		if c.UserID == wf.Lead {
+			why, err := s.whyCoordinator(ctx, c.TenantID, item, wf)
+			if err != nil {
+				return Brief{}, err
+			}
+			b.Coordinator.Why = why
 		}
 	}
 	earlier, err := s.Offers.EarlierOutputs(ctx, c.TenantID, item.ID, item.Stage)
@@ -303,6 +343,50 @@ func (s *Server) brief(ctx context.Context, c policy.Caller, id string) (Brief, 
 		b.Comments.Items = append(b.Comments.Items, briefComment{ID: cm.ID, By: cm.AuthorID, ByKind: authorKind(cm.AuthorID), Body: cm.Body, At: cm.CreatedAt})
 	}
 	return b, nil
+}
+
+// whyCoordinator says why an item needs its coordinator: the reason of the
+// last move to it, and the item's open stall marks.
+func (s *Server) whyCoordinator(ctx context.Context, tenantID string, item workitems.Item, wf *workgroups.Workflow) (*briefWhy, error) {
+	why := &briefWhy{Stalled: []stalls.Stall{}}
+	var reason string
+	var round int
+	err := s.Pool.QueryRow(ctx,
+		`SELECT COALESCE(detail->>'reason', ''), COALESCE((detail->>'round')::int, 0) FROM collab.events
+		 WHERE tenant_id = $1 AND item_id = $2 AND kind = 'workflow.moved' ORDER BY seq DESC LIMIT 1`,
+		tenantID, item.ID).Scan(&reason, &round)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read last move: %w", err)
+	}
+	var says []string
+	if slices.Contains(item.Owners, wf.Lead) {
+		why.Reason = reason
+		switch reason {
+		case offers.ReasonRounds:
+			why.Rounds = wf.Rounds
+			says = append(says, fmt.Sprintf("It came back more than %d rounds.", wf.Rounds))
+		case offers.ReasonHolderGone:
+			says = append(says, "The next stage has no holder left on the work group.")
+		case offers.ReasonSeparation:
+			says = append(says, "The next stage's only holders did a stage it is kept apart from.")
+		case offers.ReasonTooFewApprovers:
+			says = append(says, "The next stage needs more approvers than it has.")
+		}
+	}
+	marks, err := stalls.Of(ctx, s.Pool, tenantID, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	why.Stalled = append(why.Stalled, marks...)
+	for _, m := range marks {
+		w := fmt.Sprintf("%s's run %s", m.UserID, m.State)
+		if m.Reason != "" {
+			w += " (" + m.Reason + ")"
+		}
+		says = append(says, w+".")
+	}
+	why.Says = strings.Join(says, " ")
+	return why, nil
 }
 
 func briefQuestionOf(q questions.Question) briefQuestion {

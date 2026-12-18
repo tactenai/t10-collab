@@ -62,7 +62,7 @@ The sweep, every 15 minutes, re-addresses once a question open past the tenant's
 1. to the workflow's lead, when the item is at a stage, unless the lead is the asker or already the one asked;
 2. or else to the asker's nearest active manager.
 
-With nobody to go to, it stays open. The one asked first is told it went on, and isn't woken by it again; the new recipient is asked, notified with how long it waited. The question keeps both: `first_to` and `to`, with `readdressed_at`, and the event `question.readdressed`.
+When that lead is a coordinator, an agent teammate leading the workflow, a question it also leaves open past the agent wait goes on once more, to the workflow's escalate-to person, with `escalated_at`: the second and last re-addressing. A question to the coordinator itself goes to that person the first time. With nobody to go to, it stays open. The one asked first is told it went on, and isn't woken by it again; the new recipient is asked, notified with how long it waited. The question keeps both: `first_to` and `to`, with `readdressed_at`, and the event `question.readdressed`.
 
 **When the one asked leaves.** A question whose recipient leaves the organization, is suspended or can no longer read the item is re-addressed the same way without waiting: at once when a work group owner takes them off the work group and the item is on a workflow, and otherwise at the next sweep.
 

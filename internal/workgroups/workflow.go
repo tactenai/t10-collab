@@ -29,6 +29,9 @@ const (
 	maxHolders    = 8
 	defaultRounds = 3
 	maxRounds     = 20
+	// An agent lead's budget per item: see Workflow.Autonomy.
+	defaultAutonomy = 5
+	maxAutonomy     = 20
 )
 
 var (
@@ -138,11 +141,21 @@ type Workflow struct {
 	// Rounds is how many times an item may go back before it goes to the lead.
 	Rounds int    `json:"rounds"`
 	Lead   string `json:"lead"`
+	// LeadKind is person or agent: an agent lead is the coordinator.
+	LeadKind string `json:"lead_kind"`
+	// EscalateTo and Autonomy are set only when the lead is an agent, the
+	// coordinator: the person who gets an item once agents have acted on it
+	// Autonomy times since a person last did. See docs/workflows.md.
+	EscalateTo string `json:"escalate_to,omitempty"`
+	Autonomy   int    `json:"autonomy,omitempty"`
 	// AutoStart starts each new item on the work group at the first stage.
 	AutoStart bool      `json:"auto_start"`
 	UpdatedBy string    `json:"updated_by"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// Coordinated reports whether an agent leads the workflow.
+func (w Workflow) Coordinated() bool { return people.IsAgentID(w.Lead) }
 
 // Stage returns the stage with this ID, and its place.
 func (w Workflow) Stage(id string) (Stage, int, bool) {
@@ -159,8 +172,12 @@ type WorkflowInput struct {
 	// Rounds is 3 when left out.
 	Rounds int `json:"rounds"`
 	// Lead is the caller when left out.
-	Lead      string `json:"lead"`
-	AutoStart bool   `json:"auto_start"`
+	Lead string `json:"lead"`
+	// EscalateTo is required and Autonomy 5 when left out, for an agent lead;
+	// both are dropped for a person.
+	EscalateTo string `json:"escalate_to"`
+	Autonomy   int    `json:"autonomy"`
+	AutoStart  bool   `json:"auto_start"`
 }
 
 // clean checks a workflow's shape and gives new stages their IDs. Who the
@@ -177,6 +194,16 @@ func (in *WorkflowInput) clean(caller string) error {
 	}
 	if in.Lead == "" {
 		in.Lead = caller
+	}
+	if !people.IsAgentID(in.Lead) {
+		in.EscalateTo, in.Autonomy = "", defaultAutonomy
+	} else {
+		if in.Autonomy == 0 {
+			in.Autonomy = defaultAutonomy
+		}
+		if in.EscalateTo == "" || people.IsAgentID(in.EscalateTo) || in.Autonomy < 1 || in.Autonomy > maxAutonomy {
+			return ErrBadLead
+		}
 	}
 	seen := map[string]bool{}
 	for i := range in.Stages {
@@ -286,8 +313,8 @@ func ReadWorkflow(ctx context.Context, q policy.Querier, tenantID, listID string
 	w := Workflow{WorkGroupID: listID}
 	var stages []byte
 	err := q.QueryRow(ctx,
-		"SELECT version, stages, rounds, lead_id, auto_start, updated_by, updated_at FROM collab.work_group_workflows WHERE tenant_id = $1 AND work_group_id = $2",
-		tenantID, listID).Scan(&w.Version, &stages, &w.Rounds, &w.Lead, &w.AutoStart, &w.UpdatedBy, &w.UpdatedAt)
+		"SELECT version, stages, rounds, lead_id, escalate_to, autonomy, auto_start, updated_by, updated_at FROM collab.work_group_workflows WHERE tenant_id = $1 AND work_group_id = $2",
+		tenantID, listID).Scan(&w.Version, &stages, &w.Rounds, &w.Lead, &w.EscalateTo, &w.Autonomy, &w.AutoStart, &w.UpdatedBy, &w.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -300,6 +327,12 @@ func ReadWorkflow(ctx context.Context, q policy.Querier, tenantID, listID string
 	for i := range w.Stages {
 		w.Stages[i].fill()
 	}
+	w.LeadKind = "person"
+	if w.Coordinated() {
+		w.LeadKind = "agent"
+	} else {
+		w.EscalateTo, w.Autonomy = "", 0
+	}
 	return &w, nil
 }
 
@@ -307,13 +340,22 @@ func ReadWorkflow(ctx context.Context, q policy.Querier, tenantID, listID string
 // no longer has leave the workflow and stay with their holder. The org reads run
 // before the transaction, so no row stays locked while they wait.
 func (s *Service) SetWorkflow(ctx context.Context, c policy.Caller, listID string, in WorkflowInput) (Workflow, error) {
+	list, err := s.Read(ctx, c, listID)
+	if err != nil {
+		return Workflow{}, err
+	}
+	// Who may save it is checked again under the lock; a caller who may not
+	// hears so before anything about what they sent.
+	if !slices.ContainsFunc(list.Members, func(m Member) bool { return m.UserID == c.UserID && m.Role == RoleOwner }) {
+		return Workflow{}, policy.ErrForbidden
+	}
 	if err := in.clean(c.UserID); err != nil {
 		return Workflow{}, err
 	}
-	if _, err := s.Read(ctx, c, listID); err != nil {
-		return Workflow{}, err
-	}
-	for _, id := range append(in.holders(), in.Lead) {
+	for _, id := range append(in.holders(), in.Lead, in.EscalateTo) {
+		if id == "" {
+			continue
+		}
 		m, err := s.org.Member(ctx, c.TenantID, id)
 		if errors.Is(err, people.ErrNotFound) || (err == nil && !m.Active()) {
 			return Workflow{}, ErrBadPerson
@@ -339,11 +381,11 @@ func (s *Service) SetWorkflow(ctx context.Context, c policy.Caller, listID strin
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO collab.work_group_workflows (tenant_id, work_group_id, stages, rounds, lead_id, auto_start, updated_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)
+			`INSERT INTO collab.work_group_workflows (tenant_id, work_group_id, stages, rounds, lead_id, auto_start, updated_by, escalate_to, autonomy)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			 ON CONFLICT (tenant_id, work_group_id) DO UPDATE SET version = work_group_workflows.version + 1, stages = $3, rounds = $4,
-			   lead_id = $5, auto_start = $6, updated_by = $7, updated_at = now()`,
-			c.TenantID, listID, stages, in.Rounds, in.Lead, in.AutoStart, c.UserID); err != nil {
+			   lead_id = $5, auto_start = $6, updated_by = $7, escalate_to = $8, autonomy = $9, updated_at = now()`,
+			c.TenantID, listID, stages, in.Rounds, in.Lead, in.AutoStart, c.UserID, in.EscalateTo, in.Autonomy); err != nil {
 			return fmt.Errorf("save workflow: %w", err)
 		}
 		kept := make([]string, 0, len(in.Stages))
@@ -390,13 +432,26 @@ func (s *Service) RemoveWorkflow(ctx context.Context, c policy.Caller, listID st
 }
 
 // checkHolders checks that every holder is on the work group, the lead is one of its
-// owners, and every agent holder takes work from the work group's members.
+// owners, and every agent holder takes work from the work group's members. An
+// agent lead, the coordinator, is a member that takes work from the work group,
+// with a person who owns it to escalate to.
 func checkHolders(ctx context.Context, tx pgx.Tx, tenantID, listID string, in WorkflowInput) error {
 	roles, err := memberRoles(ctx, tx, tenantID, listID)
 	if err != nil {
 		return err
 	}
-	if roles[in.Lead] != RoleOwner || people.IsAgentID(in.Lead) {
+	if people.IsAgentID(in.Lead) {
+		if roles[in.Lead] == "" || roles[in.EscalateTo] != RoleOwner {
+			return ErrBadLead
+		}
+		open, err := takesWork(ctx, tx, tenantID, listID, in.Lead)
+		if err != nil {
+			return err
+		}
+		if !open {
+			return ErrBadLead
+		}
+	} else if roles[in.Lead] != RoleOwner {
 		return ErrNotOnWorkGroup
 	}
 	for _, holder := range in.holders() {
@@ -408,18 +463,27 @@ func checkHolders(ctx context.Context, tx pgx.Tx, tenantID, listID string, in Wo
 		if !people.IsAgentID(holder) {
 			continue
 		}
-		var open bool
-		err := tx.QueryRow(ctx,
-			"SELECT COALESCE((SELECT everyone OR $3 = ANY(work_groups) FROM collab.agent_intake WHERE tenant_id = $1 AND user_id = $2), false)",
-			tenantID, holder, listID).Scan(&open)
+		open, err := takesWork(ctx, tx, tenantID, listID, holder)
 		if err != nil {
-			return fmt.Errorf("read intake: %w", err)
+			return err
 		}
 		if !open {
 			return ErrHolderNotAccepting
 		}
 	}
 	return nil
+}
+
+// takesWork reports whether an agent account's intake takes work from the work group.
+func takesWork(ctx context.Context, tx pgx.Tx, tenantID, listID, agent string) (bool, error) {
+	var open bool
+	err := tx.QueryRow(ctx,
+		"SELECT COALESCE((SELECT everyone OR $3 = ANY(work_groups) FROM collab.agent_intake WHERE tenant_id = $1 AND user_id = $2), false)",
+		tenantID, agent, listID).Scan(&open)
+	if err != nil {
+		return false, fmt.Errorf("read intake: %w", err)
+	}
+	return open, nil
 }
 
 // askToHold asks each person newly named a holder who must agree first, a
@@ -531,20 +595,33 @@ func KeepWorkflow(ctx context.Context, tx pgx.Tx, c policy.Caller, listID string
 	}
 	detail := map[string]any{"work_group_id": listID, "reason": "members_changed"}
 	var notify []string
-	lead := wf.Lead
-	if roles[lead] != RoleOwner {
+	lead, escalate := wf.Lead, wf.EscalateTo
+	// An agent lead stays while it is on the work group, and its escalate-to
+	// person while they own it.
+	leadGone := roles[lead] != RoleOwner
+	if wf.Coordinated() {
+		leadGone = roles[lead] == ""
+	}
+	escalateGone := wf.Coordinated() && !leadGone && roles[escalate] != RoleOwner
+	if leadGone || escalateGone {
+		var owner string
 		err := tx.QueryRow(ctx,
 			`SELECT user_id FROM collab.work_group_members WHERE tenant_id = $1 AND work_group_id = $2 AND role = 'owner' AND user_id NOT LIKE 'acc\_%'
-			 ORDER BY created_at, user_id LIMIT 1`, c.TenantID, listID).Scan(&lead)
-		if errors.Is(err, pgx.ErrNoRows) {
+			 ORDER BY created_at, user_id LIMIT 1`, c.TenantID, listID).Scan(&owner)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
 			// No person owns the work group: the admin queue gives it an owner, who
 			// becomes the lead then.
-			lead = wf.Lead
-		} else if err != nil {
+		case err != nil:
 			return fmt.Errorf("read work group owners: %w", err)
-		} else {
+		case leadGone:
+			lead, escalate = owner, ""
 			detail["lead_from"], detail["lead"] = wf.Lead, lead
 			notify = []string{lead}
+		default:
+			escalate = owner
+			detail["escalate_to_from"], detail["escalate_to"] = wf.EscalateTo, escalate
+			notify = []string{escalate}
 		}
 	}
 	var dropped []string
@@ -565,7 +642,7 @@ func KeepWorkflow(ctx context.Context, tx pgx.Tx, c policy.Caller, listID string
 			st.Holders, st.Holder = kept, kept[0]
 		}
 	}
-	if lead == wf.Lead && len(dropped) == 0 {
+	if lead == wf.Lead && escalate == wf.EscalateTo && len(dropped) == 0 {
 		return nil
 	}
 	if len(dropped) > 0 {
@@ -576,8 +653,8 @@ func KeepWorkflow(ctx context.Context, tx pgx.Tx, c policy.Caller, listID string
 		return fmt.Errorf("encode stages: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE collab.work_group_workflows SET version = version + 1, stages = $3, lead_id = $4, updated_by = $5, updated_at = now()
-		 WHERE tenant_id = $1 AND work_group_id = $2`, c.TenantID, listID, stages, lead, c.UserID); err != nil {
+		`UPDATE collab.work_group_workflows SET version = version + 1, stages = $3, lead_id = $4, updated_by = $5, escalate_to = $6, updated_at = now()
+		 WHERE tenant_id = $1 AND work_group_id = $2`, c.TenantID, listID, stages, lead, c.UserID, escalate); err != nil {
 		return fmt.Errorf("keep workflow: %w", err)
 	}
 	return activity.Record(ctx, tx, c, activity.Change{Kind: "work_group.workflow_changed", Detail: detail, Notify: notify})
